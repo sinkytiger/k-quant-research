@@ -27,13 +27,16 @@ ITEMS_BY_ID = {
     "ifrs-full_PurchaseOfIntangibleAssets": "capex_int",
     "ifrs-full_DividendsPaidClassifiedAsFinancingActivities": "div_paid",
     "ifrs-full_DividendsPaid": "div_paid",
+    "ifrs-full_DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities": "div_paid",
+    "ifrs-full_DividendsPaidToEquityHoldersOfParent": "div_paid",
+    "dart_PurchaseOfOtherPropertyPlantAndEquipment": "capex_ppe",
     "dart_AcquisitionOfTreasuryShares": "buyback",
     "ifrs-full_PaymentsToAcquireOrRedeemEntitysShares": "buyback",
 }
 # 자체 계정(표준 ID 없음)일 때 계정명. 공백을 지운 이름 전체가 맞아야 한다(소계·하위 줄을 잘못 잡지 않게).
 ITEMS_BY_NAME = [
     (re.compile(r"(Ⅰ\.|I\.|1\.)?영업활동(으로인한|에서발생한|으로부터의)?(순)?현금(흐름)?(유입|유출입|유입\(유출\))?(액)?(합계)?"), "ocf"),
-    (re.compile(r"유형자산의?(취득|증가)(으로인한현금유출)?(액)?"), "capex_ppe"),
+    (re.compile(r"(기타)?유형자산(및투자부동산)?의?(취득|증가)(으로인한현금유출)?(액)?"), "capex_ppe"),
     (re.compile(r"무형자산의?(취득|증가)(으로인한현금유출)?(액)?"), "capex_int"),
     (re.compile(r"(현금)?배당금의?(지급|지급액)"), "div_paid"),
     (re.compile(r"자기주식의?(취득|취득으로인한현금유출)(액)?"), "buyback"),
@@ -51,12 +54,17 @@ def path(year: int, reprt: str) -> Path:
     return cf_dir() / f"{year}_{reprt}.csv"
 
 
+def _std_id(account_id) -> str:
+    """2018년 이전 공시는 표준 계정 ID 접두어가 'ifrs_' 다 (이후 'ifrs-full_')."""
+    return re.sub(r"^ifrs_", "ifrs-full_", str(account_id or "").strip())
+
+
 def parse(items: list[dict], corp: str, stock: str, fs: str, reprt: str = "11011") -> pd.DataFrame:
     """전체 재무제표 응답 list → 현금흐름 항목 + 지배주주 순이익·자본 (항목마다 첫 줄)."""
     out, seen = [], set()
     for it in items:
         sj = it.get("sj_div")
-        own = OWN_IDS.get(str(it.get("account_id", "")).strip())
+        own = OWN_IDS.get(_std_id(it.get("account_id")))
         if own and own not in seen and ((own == "ni_own" and sj in ("IS", "CIS")) or (own == "eq_own" and sj == "BS")):
             # 손익은 분기·반기 보고서에서 thstrm 이 3개월이라 누적(thstrm_add)을 쓴다
             raw = it.get("thstrm_add_amount") if own == "ni_own" and reprt in ("11012", "11014") else it.get("thstrm_amount")
@@ -67,7 +75,7 @@ def parse(items: list[dict], corp: str, stock: str, fs: str, reprt: str = "11011
             continue
         if sj != "CF":
             continue
-        item = ITEMS_BY_ID.get(str(it.get("account_id", "")).strip())
+        item = ITEMS_BY_ID.get(_std_id(it.get("account_id")))
         if not item:
             nm = re.sub(r"\s+", "", str(it.get("account_nm", "")))
             item = next((k for rx, k in ITEMS_BY_NAME if rx.fullmatch(nm)), None)

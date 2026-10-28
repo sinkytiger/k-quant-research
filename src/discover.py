@@ -6,20 +6,27 @@
 - 손익·재무상태: DART 주요계정(dart_fin), 연결 우선. 연간 = 사업보고서(4분기 누적).
 - 현금흐름: DART 전체 재무제표(dart_cf). FCF = 영업활동현금흐름 − 유형자산 취득 − 무형자산 취득.
   TTM = 직전 사업보고서 + 올해 누적 − 작년 같은 기간 누적 (셋 다 있을 때만, 아니면 직전 연간).
-- 금융업(금융·증권·보험)은 영업현금흐름에 대출·예금 증감이 섞여 FCF 가 뜻이 없다 → 현금 묶음·FCF 수익률·부채비율을 쓰지 않는다.
+- 금융업(은행·카드·증권·보험·금융지주 등, is_financial)은 영업현금흐름에 대출·예금 증감이 섞여 FCF 가 뜻이 없다 → 현금 묶음·FCF 수익률·부채비율을 쓰지 않는다.
 - 점수 = 유니버스 안 백분위(0~100). 높을수록 그 지표가 '좋은' 쪽. 묶음 점수 = 지표 백분위 평균(절반 이상 있을 때),
   종합 = 묶음 점수 평균(세 묶음 이상 있을 때). 순위일 뿐 기대수익이 아니다(fin_factor_v1: ep 는 IC 통과, roe 는 미달).
 """
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 import pandas as pd
 
 from src import valuation as v
 
-FIN_SECTORS = {"금융", "증권", "보험"}
+FIN_SECTORS = {"증권", "보험"}
+# KIS 업종 '금융'에는 지주회사(LG·SK·GS·CJ 등)와 에코프로까지 들어 있다 → 이름으로 실제 금융사만 고른다
+FIN_NAME = re.compile(r"금융|은행|뱅크|카드|증권|보험|생명|화재|해상|투자|신한지주|페이|KCP")
+
+
+def is_financial(sector: str, name: str) -> bool:
+    return sector in FIN_SECTORS or (sector == "금융" and bool(FIN_NAME.search(str(name))))
 YEARS = 10
 
 # (키, 묶음, 이름, 높을수록 좋은가, 금융업 제외)
@@ -150,7 +157,7 @@ def build(fin: pd.DataFrame, cf: pd.DataFrame, filings: pd.DataFrame, info: pd.D
     fc, ev = filing_counts(filings, asof)
     rows, hist = [], {}
     for code, inf in info.iterrows():
-        fin_sec = inf["sector"] in FIN_SECTORS
+        fin_sec = is_financial(inf["sector"], inf["name"])
         r = {"code": code, "name": inf["name"], "market": inf["market"], "sector": inf["sector"], "mcap": _clean(inf["mcap"]), "fin": fin_sec}
         try:
             g = af.xs(code, level="stock_code").sort_index()

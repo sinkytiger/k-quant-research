@@ -2,6 +2,7 @@
 
   python scripts/collect_cf.py --backfill            # 사업보고서 2016~작년 + 최신 분기 보고서와 작년 같은 보고서 (약 4,500 호출)
   python scripts/collect_cf.py --update              # 최신 분기 보고서·작년 같은 보고서·작년 사업보고서 다시 (정정 반영), 빠진 회사 채움
+  python scripts/collect_cf.py --repair             # 영업현금흐름은 있는데 설비투자·배당이 빈 회사만 다시 받아 바꾼다 (계정 인식 규칙을 고친 뒤)
   python scripts/collect_cf.py --status
 
 보고서 파일마다 빠진 회사만 받아 합치므로 끊겨도 다시 돌리면 이어서 받는다.
@@ -72,11 +73,40 @@ def fill(log, y: int, r: str, tg: list[tuple[str, str]], refresh: bool) -> int:
     return 0
 
 
+def repair(log, y: int, r: str) -> int:
+    """영업현금흐름은 있는데 유형자산 취득이나 배당금 지급이 빈 회사만 다시 받는다."""
+    old = cf.load(y, r)
+    if old.empty:
+        return 0
+    piv = old.pivot_table(index=["corp_code", "stock_code"], columns="item", values="value", aggfunc="first")
+    for c in ("ocf", "capex_ppe", "div_paid"):
+        if c not in piv:
+            piv[c] = float("nan")
+    bad = piv[piv["ocf"].notna() & (piv["capex_ppe"].isna() | piv["div_paid"].isna())].index.tolist()
+    if not bad:
+        return 0
+    parts, fixed = [], 0
+    try:
+        for c, s in bad:
+            new = cf.fetch_one(c, s, y, r)
+            before = set(old.loc[old["corp_code"] == c, "item"])
+            fixed += bool(set(new["item"]) - before)
+            parts.append(new)
+    except f.DartFinError as e:
+        log.error("%d %s: %s — 고친 회사까지 저장하지 않고 멈춘다", y, r, e)
+        return 2
+    keep = old[~old["corp_code"].isin([c for c, _ in bad])]
+    cf.save(y, r, pd.concat([keep, *parts], ignore_index=True))
+    log.info("%d %s: %d개 회사 다시 받음, 항목이 늘어난 회사 %d", y, r, len(bad), fixed)
+    return 0
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--backfill", action="store_true")
     g.add_argument("--update", action="store_true")
+    g.add_argument("--repair", action="store_true")
     g.add_argument("--status", action="store_true")
     a = ap.parse_args()
     log = cli.setup("collect_cf")
@@ -85,6 +115,11 @@ def main() -> None:
         for y, r in slots(today):
             d = cf.load(y, r)
             log.info("%d %s: 회사 %d (자료 없음 %d)", y, r, d["corp_code"].nunique(), int((d["item"] == "_none").sum()))
+        return
+    if a.repair:
+        for y, r in slots(today):
+            if repair(log, y, r):
+                sys.exit(2)
         return
     tg = targets()
     log.info("대상 %d개 회사 (KOSPI200·KOSDAQ150)", len(tg))

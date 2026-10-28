@@ -77,3 +77,24 @@ def test_filing_counts_skip_corrections_and_subsidiaries():
     assert c["000001"]["cancel_3y"] == 0  # 자회사 공시·3년 넘은 공시 제외
     assert c["000001"]["ir_1y"] == 1 and c["000001"]["last_ir"] == "2026-04-05"
     assert [e[0] for e in ev["000001"]] == ["2026-04-05", "2026-01-05"]
+
+
+def test_parse_old_ifrs_prefix_and_account_variants():
+    items = [
+        {"sj_div": "IS", "account_id": "ifrs_ProfitLossAttributableToOwnersOfParent", "account_nm": "지배기업의 소유주에게 귀속되는 당기순이익", "thstrm_amount": "41"},
+        {"sj_div": "CF", "account_id": "ifrs_CashFlowsFromUsedInOperatingActivities", "account_nm": "영업활동 현금흐름", "thstrm_amount": "62"},
+        {"sj_div": "CF", "account_id": "-표준계정코드 미사용-", "account_nm": "유형자산및투자부동산의 취득", "thstrm_amount": "36"},
+        {"sj_div": "CF", "account_id": "ifrs-full_DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities",
+         "account_nm": "지배기업의 소유주에게 지급한 배당금", "thstrm_amount": "-3"},
+    ]
+    out = dart_cf.parse(items, "001", "000001", "CFS").set_index("item")["value"]
+    assert out["ni_own"] == 41  # 2018년 이전 접두어 'ifrs_'
+    assert out["ocf"] == 62
+    assert out["capex_ppe"] == 36  # KT 처럼 투자부동산과 묶인 이름
+    assert out["div_paid"] == 3  # 지배주주 배당만 따로 적은 회사
+
+
+def test_is_financial_keeps_holding_companies_out():
+    assert d.is_financial("금융", "KB금융") and d.is_financial("금융", "신한지주") and d.is_financial("금융", "카카오뱅크")
+    assert d.is_financial("보험", "삼성화재") and d.is_financial("증권", "키움증권")
+    assert not d.is_financial("금융", "LG") and not d.is_financial("금융", "에코프로") and not d.is_financial("금융", "오리온홀딩스")
