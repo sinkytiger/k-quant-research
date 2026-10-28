@@ -792,6 +792,24 @@ def _snap_info() -> dict:
     return out
 
 
+def discover_section(log) -> dict:
+    """발굴 탭: KOSPI200·KOSDAQ150 의 10년 꾸준함·현금·가치·환원 지표와 백분위 점수 (src/discover.py) → data/discover.js"""
+    from src import discover
+
+    fin, cf, fl, info, asof = discover.load_inputs()
+    if info.empty or fin.empty:
+        return {}
+    res = discover.build(fin, cf, fl, info, asof)
+    df = res["rows"]
+    cols = ["code", *[c for c in df.columns if c not in ("fin",)], "fin"]
+    df = df.reset_index()
+    rows = [[clean(x.item() if hasattr(x, "item") else x) for x in r] for r in df[cols].itertuples(index=False)]
+    log.info("발굴 %d종목 (종합 점수 있음 %d, 현금흐름 있음 %d)", len(df), int(df["total"].notna().sum()), int(df["fcf_pos"].notna().sum()))
+    return {"asof": f"{asof:%Y-%m-%d}", "cols": cols, "rows": rows, "hist": res["hist"], "events": res["events"],
+            "metrics": [{"k": k, "g": g, "n": n, "hi": hi, "fx": fx} for k, g, n, hi, fx in discover.METRICS],
+            "groups": discover.GROUPS}
+
+
 def earnings_section(log) -> dict:
     """실적 시즌 보드 → outputs/earnings.js (시장 탭 '실적'을 열 때 불러온다)."""
     from src import earnings as e
@@ -1310,7 +1328,7 @@ def monitor(log) -> dict:
 
 
 # 첫 화면(홈)에 필요 없는 큰 데이터 — 그 탭을 처음 열 때 data/<키>.js 를 불러온다
-LAZY = ("etf", "regime", "research", "market", "mval", "monitor", "mrank", "hcandles", "shortcredit", "program")
+LAZY = ("etf", "regime", "research", "market", "mval", "monitor", "mrank", "hcandles", "shortcredit", "program", "discover")
 
 
 def write_lazy(data: dict, keys) -> list[str]:
@@ -1345,6 +1363,7 @@ def main(argv=None) -> int:
     etf_detail_section(log, data["etf"].get("rows", []))
     data["valuation"] = valuation_section(log, data)
     data["earnings"] = earnings_section(log)
+    data["discover"] = discover_section(log)
     data["stocks"] = stocks_section(log, data["home"], {r["code"] for m in data["map"].values() for r in m["rows"]})
     extra_quality(log, data)
     data["hcandles"] = data["home"].pop("candles", {})

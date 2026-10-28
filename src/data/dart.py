@@ -100,6 +100,36 @@ def save_month(ym: str, df: pd.DataFrame) -> Path:
     return p
 
 
+def corp_dir() -> Path:
+    """회사별 공시 목록 (코스닥150 처럼 월별 목록(유가증권만)에 없는 회사) → raw/dart/list_corp/<고유번호>.csv"""
+    return config.DATA / "raw" / "dart" / "list_corp"
+
+
+def fetch_corp(corp_code: str, bgn: str, end: str) -> pd.DataFrame:
+    """회사 하나의 bgn~end 공시 전 페이지 (회사를 지정하면 3개월 제한이 없다)."""
+    rows, page = [], 1
+    while True:
+        j = _call({"corp_code": corp_code, "bgn_de": bgn, "end_de": end, "page_no": page, "page_count": 100})
+        rows += j.get("list") or []
+        if page >= int(j.get("total_page") or 0):
+            break
+        page += 1
+    df = pd.DataFrame(rows)
+    for c in COLS:
+        if c not in df.columns:
+            df[c] = ""
+    return df[COLS].drop_duplicates("rcept_no")
+
+
+def load_corps() -> pd.DataFrame:
+    parts = [pd.read_csv(p, dtype=str, encoding="utf-8-sig").fillna("") for p in sorted(corp_dir().glob("*.csv"))] if corp_dir().exists() else []
+    if not parts:
+        return pd.DataFrame(columns=COLS)
+    df = pd.concat(parts, ignore_index=True).drop_duplicates("rcept_no")
+    df["rcept_dt"] = pd.to_datetime(df["rcept_dt"], format="%Y%m%d")
+    return df
+
+
 def load_all(start=None, end=None) -> pd.DataFrame:
     parts = []
     for p in sorted(list_dir().glob("*.csv")) if list_dir().exists() else []:

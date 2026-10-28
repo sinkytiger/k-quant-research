@@ -263,6 +263,13 @@ td a { color: var(--series-1); text-decoration: none; } td a:hover { text-decora
 .list a { color: var(--text-primary); text-decoration: none; } .list a:hover { text-decoration: underline; }
 .tone { flex: none; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--muted); }
 .tone.p { color: var(--up); border-color: var(--up); } .tone.n { color: var(--down); border-color: var(--down); }
+.dsc-bar { display: inline-block; vertical-align: middle; width: 46px; height: 6px; border-radius: 3px; background: var(--grid); margin-right: 6px; overflow: hidden; }
+.dsc-bar i { display: block; height: 100%; background: var(--series-1); }
+.dsc-grp { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-3); margin-top: var(--sp-3); }
+.dsc-grp .card { margin-top: 0; }
+.dsc-grp table td, .dsc-grp table th { font-size: var(--fs-sm); padding: 3px 4px; }
+@media (max-width: 1100px) { .dsc-grp { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 640px) { .dsc-grp { grid-template-columns: 1fr; } }
 .linkbtn { font: inherit; font-size: 12px; border: 0; background: none; color: var(--series-1); cursor: pointer; padding: 0; }
 .linkbtn:hover { text-decoration: underline; }
 input.search { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border);
@@ -282,6 +289,7 @@ input.search { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 
   <nav class="tabs" role="tablist" aria-label="대시보드 영역">
     <button role="tab" data-tab="home" aria-controls="s-home">홈</button>
     <button role="tab" data-tab="stock" aria-controls="s-stock">종목</button>
+    <button role="tab" data-tab="discover" aria-controls="s-discover">발굴</button>
     <button role="tab" data-tab="filings" aria-controls="s-filings">공시</button>
     <button role="tab" data-tab="mkt" aria-controls="s-flows">시장</button>
     <button role="tab" data-tab="etf" aria-controls="s-etf">ETF</button>
@@ -552,6 +560,32 @@ input.search { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 
     </div>
     <div class="note">지표 정의는 밸류에이션 화면과 같다. 가격 지표는 수정가 기준, 52주 위치 = (종가 − 52주 저가) ÷ (52주 고가 − 52주 저가).
       조건 검색은 과거 성과를 보장하지 않고, 이 조건들로 만든 전략은 검증하지 않았다. 매매 권유가 아니다.</div>
+  </section>
+
+  <section id="s-discover" role="tabpanel" data-tab="discover">
+    <div class="card-h">
+      <div><h2>가치 · 우량 발굴</h2><div class="sub" id="dsc-sub">불러오는 중…</div></div>
+      <div class="row"><div class="rank-tabs row" id="dsc-mkt" role="group" aria-label="시장"></div></div>
+    </div>
+    <div class="chips" id="dsc-sort" role="group" aria-label="정렬 기준"></div>
+    <div class="scr">
+      <div class="card">
+        <select class="search" id="dsc-sec" aria-label="업종" style="width:100%"></select>
+        <label class="sub" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="dsc-nofin"> 금융업(금융·증권·보험) 제외</label>
+        <label class="sub" style="display:flex;gap:6px;align-items:center;margin-top:4px"><input type="checkbox" id="dsc-noloss"> 최근 4분기 적자 제외</label>
+        <div class="fl-grp">묶음 점수 최소 (0~100)</div>
+        <div id="dsc-min"></div>
+        <button class="linkbtn" id="dsc-reset" type="button" style="margin-top:8px">조건 초기화</button>
+        <div class="note">점수 = KOSPI200·KOSDAQ150 안에서의 백분위. 50 = 중간. 지표가 없는 묶음은 빈칸이고, 종합은 세 묶음 이상 있을 때만 낸다.</div>
+      </div>
+      <div class="card scroll">
+        <div class="sub" id="dsc-count"></div>
+        <table id="dsc-table" style="margin-top:6px"></table>
+        <button class="theme-btn" id="dsc-more" type="button" style="margin-top:8px"></button>
+      </div>
+    </div>
+    <div id="dsc-card" class="card" style="margin-top:var(--sp-3)" hidden></div>
+    <div class="note" id="dsc-note"></div>
   </section>
 
   <section id="s-earnings" role="tabpanel" data-tab="earnings">
@@ -2436,8 +2470,125 @@ function renderMonitor() {
     { key: "flow_inst", label: "기관", num: true, fmt: flow },
   ], rows, { sortable: true, sortKey: "mcap_trn" });
 }
+/* ---------- 발굴: 10년 꾸준함 · 현금 · 가치 · 환원 백분위 (data/discover.js, src/discover.py) ---------- */
+const DSC_SORTS = [["total", "종합"], ["g_꾸준함", "꾸준함"], ["g_현금", "현금"], ["g_가치", "가치"], ["g_환원", "환원"]];
+let DSC = store.get("kq-discover", null) || { mkt: "전체", sec: "", nofin: false, noloss: false, min: {}, sort: "total" };
+let DSC_LIMIT = 100, DSC_CODE = null;
+function dscSave() { store.set("kq-discover", DSC); }
+const dPct = (v, d = 1) => v == null ? "–" : (v * 100).toFixed(d) + "%";
+const dX = (v, d = 1) => v == null ? "–" : v.toFixed(d) + "배";
+const dN = (v) => v == null ? "–" : String(v);
+const DSC_FMT = {
+  roe_avg: dPct, roe_min: dPct, loss_years: (v) => v == null ? "–" : v + "년", rev_cagr: dPct, opm_sd: (v) => v == null ? "–" : (v * 100).toFixed(1) + "%p",
+  debt: (v) => v == null ? "–" : (v * 100).toFixed(0) + "%", fcf_pos: (v) => v == null ? "–" : (v * 100).toFixed(0) + "%",
+  cash_conv: dX, per: dX, pbr: (v) => dX(v, 2), fcf_yield: dPct, sh_yield: dPct, div_streak: (v) => v == null ? "–" : v + "년",
+  payout_3y: (v) => v == null ? "–" : (v * 100).toFixed(0) + "%", buyback_3y: (v) => v == null ? "–" : v + "건", cancel_3y: (v) => v == null ? "–" : v + "건",
+};
+function dscBar(v) {
+  if (v == null) return `<span class="muted">–</span>`;
+  return `<span class="dsc-bar" aria-hidden="true"><i style="width:${Math.max(2, v)}%"></i></span>${Math.round(v)}`;
+}
+function renderDiscover() {
+  const X = D.discover;
+  if (!X || !X.rows) { $("#dsc-sub").textContent = "발굴 데이터가 없다. scripts/collect_cf.py --backfill 뒤 대시보드를 새로 만든다."; return; }
+  const C = X.cols, all = X.rows.map((r) => Object.fromEntries(C.map((c, i) => [c, r[i]])));
+  if (!$("#dsc-min").children.length) {
+    $("#dsc-min").innerHTML = X.groups.map((g) => `<div class="fl-row" style="grid-template-columns:1fr 64px"><label for="dsc-min-${g}">${esc(g)}</label>
+      <input id="dsc-min-${g}" data-g="${g}" inputmode="decimal" placeholder="최소"></div>`).join("");
+    $("#dsc-min").querySelectorAll("input").forEach((inp) => inp.addEventListener("input", () => {
+      const v = inp.value.trim() === "" ? null : Number(inp.value);
+      if (Number.isFinite(v)) DSC.min[inp.dataset.g] = v; else delete DSC.min[inp.dataset.g];
+      dscSave(); DSC_LIMIT = 100; renderDiscover();
+    }));
+    const secs = [...new Set(all.map((r) => r.sector))].sort();
+    $("#dsc-sec").innerHTML = `<option value="">전체 업종</option>` + secs.map((x) => `<option>${esc(x)}</option>`).join("");
+    $("#dsc-sec").addEventListener("change", () => { DSC.sec = $("#dsc-sec").value; dscSave(); renderDiscover(); });
+    $("#dsc-nofin").addEventListener("change", () => { DSC.nofin = $("#dsc-nofin").checked; dscSave(); renderDiscover(); });
+    $("#dsc-noloss").addEventListener("change", () => { DSC.noloss = $("#dsc-noloss").checked; dscSave(); renderDiscover(); });
+    $("#dsc-reset").addEventListener("click", () => { DSC = { mkt: "전체", sec: "", nofin: false, noloss: false, min: {}, sort: "total" }; dscSave(); renderDiscover(); });
+    $("#dsc-more").addEventListener("click", () => { DSC_LIMIT += 100; renderDiscover(); });
+    $("#dsc-table").addEventListener("click", (ev) => {
+      const a = ev.target.closest("a[data-dsc]"); if (!a) return;
+      ev.preventDefault(); DSC_CODE = a.dataset.dsc; renderDiscoverCard(); $("#dsc-card").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    $("#dsc-note").innerHTML = `지표: 꾸준함 = 사업보고서 최근 10년 ROE 평균·최저, 적자 연도 수, 매출 연평균 성장률, 영업이익률 표준편차, 부채비율 ·
+      현금 = FCF(영업활동현금흐름 − 유형·무형자산 취득) 흑자 연도 비율, 영업현금흐름 합 ÷ 순이익 합 ·
+      가치 = PER·PBR(지배주주 순이익·자본, 최근 4분기), FCF 수익률, 주주환원 수익률((배당금 지급 + 자기주식 취득) ÷ 보통주 시총) ·
+      환원 = 배당 연속 연수, 3년 배당성향, 최근 3년 자사주 취득·주식 소각 결정 공시 수(정정·자회사 공시 제외).
+      금융업(금융·증권·보험)은 영업현금흐름에 대출·예금 증감이 섞여 현금 묶음·FCF 수익률·부채비율을 쓰지 않는다.
+      지배주주 값이 없는 회사는 주요계정(비지배지분 포함) 값으로 대신하고 '전체'로 표시한다.<br>
+      점수는 순위일 뿐 기대수익이 아니다. 이 저장소의 사전 등록 검증(fin_factor_v1)에서 이익수익률(ep)은 IC 기준을 통과했지만 ROE 는 미달했고,
+      ep 상위 20% 롱온리(fin_bt_v1)는 유니버스 대비 t 0.79 로 채택 기준(2.24)에 못 미쳤다. 이 점수로 만든 전략은 검증하지 않았다. 매매 권유가 아니다.`;
+  }
+  $("#dsc-sec").value = DSC.sec || ""; $("#dsc-nofin").checked = !!DSC.nofin; $("#dsc-noloss").checked = !!DSC.noloss;
+  for (const g of X.groups) { const inp = $(`#dsc-min-${g}`); if (document.activeElement !== inp) inp.value = DSC.min[g] ?? ""; }
+  seg($("#dsc-mkt"), [["전체", "전체"], ["코스피", "코스피"], ["코스닥", "코스닥"]], () => DSC.mkt, (v) => { DSC.mkt = v; dscSave(); DSC_LIMIT = 100; renderDiscover(); });
+  $("#dsc-sort").innerHTML = DSC_SORTS.map(([k, l]) => `<button type="button" data-k="${k}" aria-pressed="${DSC.sort === k}">${esc(l)} 순</button>`).join("");
+  $("#dsc-sort").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { DSC.sort = b.dataset.k; dscSave(); DSC_LIMIT = 100; renderDiscover(); }));
+  const rows = all.filter((r) => (DSC.mkt === "전체" || r.market === DSC.mkt) && (!DSC.sec || r.sector === DSC.sec)
+    && !(DSC.nofin && r.fin) && !(DSC.noloss && r.loss)
+    && Object.entries(DSC.min).every(([g, lo]) => r["g_" + g] != null && r["g_" + g] >= lo))
+    .sort((a, b) => (b[DSC.sort] ?? -1) - (a[DSC.sort] ?? -1));
+  const nTot = all.filter((r) => r.total != null).length;
+  $("#dsc-sub").textContent = `${KDATE(X.asof)} 시가총액 기준 · KOSPI200·KOSDAQ150 ${all.length}종목 (종합 점수 ${nTot}종목) · 재무는 DART 사업보고서 10년 + 최근 분기`;
+  $("#dsc-count").textContent = `${rows.length.toLocaleString("ko-KR")}종목 · ${DSC_SORTS.find(([k]) => k === DSC.sort)[1]} 점수 높은 순 · 이름을 누르면 아래에 카드`;
+  const show = rows.slice(0, DSC_LIMIT).map((r, i) => ({ ...r, rank: i + 1 }));
+  table($("#dsc-table"), [
+    { key: "rank", label: "#", num: true },
+    { key: "name", label: "종목", html: (r) => `<a href="#" data-dsc="${r.code}">${esc(r.name)}</a> <span class="muted">${r.code}</span>` },
+    { key: "sector", label: "업종" },
+    { key: "mcap", label: "시총", num: true, fmt: (v) => v == null ? "–" : eokTxt(v) },
+    ...[["total", "종합"], ...X.groups.map((g) => ["g_" + g, g])].map(([k, l]) => ({ key: k, label: l, num: true, html: (r) => dscBar(r[k]) })),
+    { key: "roe_avg", label: "10년 ROE", num: true, fmt: dPct },
+    { key: "per", label: "PER", num: true, fmt: (v, r) => r.loss ? "적자" : dX(v) },
+    { key: "pbr", label: "PBR", num: true, fmt: (v) => dX(v, 2) },
+    { key: "sh_yield", label: "환원 수익률", num: true, fmt: dPct },
+  ], show, { sortable: true, sortKey: null });
+  $("#dsc-more").hidden = rows.length <= DSC_LIMIT;
+  $("#dsc-more").textContent = `100종목 더 보기 (${rows.length - DSC_LIMIT} 남음)`;
+  if (DSC_CODE) renderDiscoverCard();
+}
+function renderDiscoverCard() {
+  const X = D.discover, C = X.cols, row = X.rows.find((x) => x[0] === DSC_CODE), box = $("#dsc-card");
+  const r = row ? Object.fromEntries(C.map((c, i) => [c, row[i]])) : null;
+  if (!r) { box.hidden = true; return; }
+  box.hidden = false;
+  const h = X.hist[r.code] || null, ev = X.events[r.code] || [];
+  const grp = X.groups.map((g) => {
+    const ms = X.metrics.filter((m) => m.g === g);
+    const body = ms.map((m) => {
+      const ex = m.fx && r.fin;
+      return `<tr><td>${esc(m.n)}</td><td class="num">${ex ? '<span class="muted">금융업 제외</span>' : esc((DSC_FMT[m.k] || dN)(r[m.k]))}</td><td class="num">${ex ? "" : dscBar(r["s_" + m.k])}</td></tr>`;
+    }).join("");
+    return `<div class="card"><div class="sub">${esc(g)} ${r["g_" + g] == null ? "–" : Math.round(r["g_" + g])}</div><table>${body}</table></div>`;
+  }).join("");
+  const evHtml = ev.length ? `<table><tbody>${ev.slice(0, 15).map(([d, k, n, no]) =>
+    `<tr><td class="muted" style="white-space:nowrap">${esc(d)}</td><td style="white-space:nowrap">${esc(k)}</td><td><a href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${esc(no)}" target="_blank" rel="noopener">${esc(n)}</a></td></tr>`).join("")}</tbody></table>`
+    : `<div class="note">최근 3년 자사주·소각·배당·IR 공시 없음 (코스닥 종목은 scripts/collect_corp_filings.py 로 받은 뒤 나온다)</div>`;
+  box.innerHTML = `<div class="card-h"><div><h2>${esc(r.name)} <span class="muted">${r.code} · ${esc(r.market)} · ${esc(r.sector)}</span></h2>
+      <div class="sub">종합 ${r.total == null ? "–" : Math.round(r.total)} · 시총 ${r.mcap == null ? "–" : eokTxt(r.mcap)} · 가치 기준 ${esc(r.val_basis || "–")} · 현금흐름 ${esc(r.cf_label || "없음")}${r.last_ir ? ` · 최근 IR 공시 ${esc(r.last_ir)}` : ""}</div></div>
+      <div class="row">${typeof STOCK_SET !== "undefined" && STOCK_SET.has(r.code) ? `<button class="theme-btn" type="button" id="dsc-open">종목 상세 →</button>` : ""}
+      <button class="linkbtn" type="button" id="dsc-close">닫기</button></div></div>
+    <div class="dsc-grp">${grp}</div>
+    <div class="grid2">
+      <div class="card"><div class="sub">10년 이익·현금흐름 (억원, 사업보고서)</div><div class="legend" id="lg-dsc"></div><div class="chart" id="ch-dsc"></div></div>
+      <div class="card"><div class="sub">ROE (지배주주 기준이 있는 해는 지배주주)</div><div class="chart" id="ch-dsc-roe"></div></div>
+    </div>
+    <div class="card" style="margin-top:var(--sp-3)"><div class="sub">최근 3년 주주환원·IR 공시</div>${evHtml}</div>`;
+  $("#dsc-close").addEventListener("click", () => { DSC_CODE = null; box.hidden = true; });
+  const op = $("#dsc-open"); if (op) op.addEventListener("click", () => openStock(r.code));
+  if (h) {
+    const pts = (arr) => h.y.map((y, i) => [`${y}-12-31`, arr[i]]).filter((p) => p[1] != null);
+    const ser = [["영업이익", h.op, "--series-1"], ["순이익", h.ni, "--series-2"], ["영업현금흐름", h.ocf, "--series-3"], ["FCF", h.fcf, "--series-4"]]
+      .map(([n, a, c]) => ({ name: n, points: pts(a), color: css(c) })).filter((x) => x.points.length > 1);
+    legend($("#lg-dsc"), ser);
+    lineChart($("#ch-dsc"), ser, { height: 240, yfmt: (v) => Math.round(v).toLocaleString("ko-KR"), endLabels: true, aria: `${r.name} 10년 이익·현금흐름` });
+    const roe = pts(h.roe.map((x) => x == null ? null : x * 100));
+    lineChart($("#ch-dsc-roe"), roe.length > 1 ? [{ name: "ROE", points: roe, color: css("--series-1") }] : [], { height: 240, yfmt: (v) => v.toFixed(0) + "%", refs: [{ y: 0, label: "0" }], aria: `${r.name} ROE` });
+  }
+}
 const RENDER = { flows: () => { renderFlowBoard(); renderProgram(); renderShortCredit(); renderForeign(); }, earnings: () => renderEarnings(), mrank: () => renderMrank(), screener: () => renderScreener(), valuation: () => renderValuation(), etfd: () => renderEtfDetail(), highlow: () => renderHighLow(),  notes: () => renderNotes(), home: () => renderHome(), stock: () => renderStock(), compare: () => renderCompare(), filings: () => renderFilings(), overview: () => { renderTiles(); renderStatus(); renderQuality(); }, market: () => { renderMarket(); renderMval(); renderRegime(); }, paper: () => renderPaper(),
-  research: () => renderResearch(), monitor: () => renderMonitor(), etf: () => renderEtf() };
+  research: () => renderResearch(), monitor: () => renderMonitor(), etf: () => renderEtf(), discover: () => renderDiscover() };
 let TAB = "home";
 const LAB = ["research", "paper", "monitor", "notes"], MKT = ["flows", "highlow", "earnings", "mrank", "market"];
 let LAB_LAST = "research", MKT_LAST = "flows";
@@ -2445,7 +2596,7 @@ try { const v = localStorage.getItem("kq-lab"); if (LAB.includes(v)) LAB_LAST = 
 try { const v = localStorage.getItem("kq-mkt"); if (MKT.includes(v)) MKT_LAST = v; } catch (e) {}
 /* 탭을 열 때 필요한 데이터 (첫 화면을 가볍게: 나머지는 outputs/data/<키>.js) */
 const NEED = { flows: ["shortcredit", "program"], overview: ["market"], market: ["market", "regime", "mval"], compare: ["market"], filings: ["research"], research: ["research"],
-  monitor: ["monitor"], mrank: ["mrank"], etf: ["etf"], etfd: ["etf"] };
+  monitor: ["monitor"], mrank: ["mrank"], etf: ["etf"], etfd: ["etf"], discover: ["discover"] };
 function ensureData(keys) {
   const lazy = new Set(D.lazy || []);
   return Promise.all(keys.filter((k) => !(k in D) && lazy.has(k)).map((k) => new Promise((ok, fail) => {

@@ -69,6 +69,8 @@ flowchart LR
 | 뉴스 제목 | KIS 종목 뉴스 | 215종목 53만 건 (약 1년치, 매일 축적) |
 | 공시 | DART OpenAPI | 유가증권 58만 건, 12개 분류 |
 | 재무 주요계정 | DART 다중회사 주요계정 | 2015 사업보고서~, 분기 약 2,500사. 누적값을 분기로 풀고 TTM, 접수 다음 거래일부터 사용 |
+| 현금흐름·지배주주 손익 | DART 단일회사 전체 재무제표 | 현재 KOSPI200·KOSDAQ150, 사업보고서 2016~ + 최신 분기와 작년 같은 분기. 영업현금흐름·유형/무형자산 취득·배당금 지급·자기주식 취득·지배주주 순이익·자본 |
+| 회사별 공시 | DART OpenAPI (회사 지정) | KOSDAQ150 최근 3년 (월별 공시 목록은 유가증권만이라 따로) |
 | 공매도·신용·대차·프로그램 매매·외국인 지분율 | KIS (각 일별추이 API) | 유니버스 200종목 + 시장 전체, 약 1~2년치, 매일 축적 |
 | 현재 지수 편입 | KIS 종목마스터 | KOSPI200 / KOSDAQ150 |
 
@@ -95,14 +97,15 @@ flowchart LR
 
 ## 5. 운영
 
-- **매일 08:40 (월~토)** `run_daily.bat`: KRX 스냅샷 증분 → KIS 수급·공매도·신용·대차·프로그램 매매·외국인 지분율·뉴스·시장 지표·휴장일 → DART 공시 → 페이퍼 NAV → 대시보드. PC 가 꺼져 있던 공백은 다음 실행에서 자동으로 메우고, 절전 중이면 깨워서 돌리거나 로그온·절전 해제 때 따라잡는다.
-- **매주 토요일** `run_weekly.bat`: 데이터 상태·페이퍼 리포트 + DART 재무 갱신(`collect_fin.py --update`) + 수집 데이터 백업(OneDrive·Google Drive, 최근 2개). **매월** `run_monthly.bat`: 유니버스 재구성, 배당 갱신, 테스트. 새 PC 이전은 [docs/이전_가이드.md](docs/이전_가이드.md).
+- **매일 08:40 (월~토)** `run_daily.bat`: KRX 스냅샷 증분 → KIS 수급·공매도·신용·대차·프로그램 매매·외국인 지분율·뉴스·시장 지표·휴장일 → DART 공시(유가증권 + KOSDAQ150 회사별) → 페이퍼 NAV → 대시보드. PC 가 꺼져 있던 공백은 다음 실행에서 자동으로 메우고, 절전 중이면 깨워서 돌리거나 로그온·절전 해제 때 따라잡는다.
+- **매주 토요일** `run_weekly.bat`: 데이터 상태·페이퍼 리포트 + DART 재무 갱신(`collect_fin.py --update`)·현금흐름 갱신(`collect_cf.py --update`)·발굴 데이터북 + 수집 데이터 백업(OneDrive·Google Drive, 최근 2개). **매월** `run_monthly.bat`: 유니버스 재구성, 배당 갱신, 테스트. 새 PC 이전은 [docs/이전_가이드.md](docs/이전_가이드.md).
 - **대시보드** `outputs/dashboard.html`: 외부 요청 없는 로컬 파일 하나 (첫 화면 약 0.65MB, 나머지는 탭을 열 때 불러옴).
 
   | 탭 | 내용 |
   |---|---|
   | 홈 | 오늘 요약·지수·해외·업종 지도·순위·다가오는 일정·관심 종목 소식·최신 리서치 |
   | 종목 | 상세(차트·수급·공시·뉴스·재무·PER/PBR 밴드·공매도·대차·신용·외국인 지분율), 비교, 밸류에이션(DART 재무, 업종 중앙값), 스크리너 |
+| 발굴 | KOSPI200·KOSDAQ150 의 10년 꾸준함(ROE·적자 연도·성장·이익률 변동)·현금(FCF 흑자 비율·현금 전환율)·가치(지배주주 PER·PBR·FCF·주주환원 수익률)·환원(배당 연속·배당성향·자사주 취득·소각 공시) 백분위 점수, 종목 카드(10년 이익·현금흐름·ROE·공시). 엑셀 데이터북 `scripts/export_discover.py`. 검증하지 않은 순위이고 매매 권유가 아니다 |
   | 공시 | 분류별 피드, 공시일·다음 거래일 등락 |
   | 시장 | 수급(투자자·프로그램 매매 차익/비차익·쌍끌이·연속 순매수·공매도·대차·신용·외국인 지분율), 52주 신고가·신저가, 실적 시즌, 시총 순위 변동, 12주 업종 흐름, 시장 PER·PBR 추이 |
   | ETF | 성과·자금 흐름, ETF 상세(괴리율·추적 차이·같은 지수 ETF 비교) |
@@ -123,6 +126,8 @@ python scripts\collect_flows.py --backfill --years 11
 python scripts\collect_news.py --backfill
 python scripts\collect_dart.py --backfill
 python scripts\collect_dividends.py
+python scripts\collect_cf.py --backfill            & REM 발굴 탭: 현금흐름·지배주주 손익 (약 4,500 호출)
+python scripts\collect_corp_filings.py             & REM 발굴 탭: KOSDAQ150 공시
 python -m pytest
 powershell -ExecutionPolicy Bypass -File scripts\setup_schedule.ps1   & REM 매일·매주 자동 실행
 ```

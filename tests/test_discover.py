@@ -1,0 +1,79 @@
+"""발굴 탭: 현금흐름 파싱·TTM·지배주주 기준·점수 방향."""
+import numpy as np
+import pandas as pd
+
+from src import discover as d
+from src.data import dart_cf
+
+
+def test_parse_takes_ids_then_names_and_cumulative_owner_income():
+    items = [
+        {"sj_div": "IS", "account_id": "ifrs-full_ProfitLossAttributableToOwnersOfParent", "account_nm": "지배기업 소유주지분",
+         "thstrm_amount": "30", "thstrm_add_amount": "100", "rcept_no": "20260814000001"},
+        {"sj_div": "BS", "account_id": "ifrs-full_EquityAttributableToOwnersOfParent", "account_nm": "지배기업 소유주지분",
+         "thstrm_amount": "1,000", "rcept_no": "20260814000001"},
+        {"sj_div": "CF", "account_id": "ifrs-full_CashFlowsFromUsedInOperatingActivities", "account_nm": "영업활동현금흐름",
+         "thstrm_amount": "200", "rcept_no": "20260814000001"},
+        {"sj_div": "CF", "account_id": "-표준계정코드 미사용-", "account_nm": "유형자산의 취득", "thstrm_amount": "-80", "rcept_no": "x"},
+        {"sj_div": "CF", "account_id": "-표준계정코드 미사용-", "account_nm": "유형자산의 취득 관련 미지급금 변동", "thstrm_amount": "5", "rcept_no": "x"},
+    ]
+    out = dart_cf.parse(items, "001", "000001", "CFS", "11012").set_index("item")["value"]
+    assert out["ni_own"] == 100  # 반기 보고서: 3개월(30)이 아니라 누적(100)
+    assert out["eq_own"] == 1000
+    assert out["ocf"] == 200
+    assert out["capex_ppe"] == 80  # 유출은 부호와 상관없이 절댓값, 비슷한 이름의 다른 줄은 잡지 않는다
+
+
+def _cf(rows):
+    return pd.DataFrame(rows, columns=["year", "q", "stock_code", "fs", "item", "value"])
+
+
+def test_cf_table_prefers_consolidated_and_ttm_adds_ytd():
+    rows = []
+    for fs, scale in (("CFS", 1), ("OFS", 100)):  # 별도 값은 연결이 있으면 버려져야 한다
+        rows += [(2025, 4, "A", fs, "ocf", 100 * scale), (2025, 4, "A", fs, "capex_ppe", 40 * scale),
+                 (2025, 2, "A", fs, "ocf", 30 * scale), (2025, 2, "A", fs, "capex_ppe", 10 * scale),
+                 (2026, 2, "A", fs, "ocf", 50 * scale), (2026, 2, "A", fs, "capex_ppe", 15 * scale),
+                 (2025, 4, "A", fs, "ni_own", 60 * scale), (2025, 2, "A", fs, "ni_own", 20 * scale), (2026, 2, "A", fs, "ni_own", 35 * scale),
+                 (2026, 2, "A", fs, "eq_own", 500 * scale), (2025, 2, "A", fs, "eq_own", 400 * scale)]
+    ct = d.cf_table(_cf(rows))
+    t, lab = d.ttm_cf(ct, "A", 2025)
+    assert lab == "26.2Q TTM"
+    assert t["ocf"] == 100 + 50 - 30
+    assert t["fcf"] == (100 - 40) + (50 - 15) - (30 - 10)
+    assert t["ni_own"] == 60 + 35 - 20
+    assert (t["eq_own"], t["eq_own_prev"]) == (500, 400)
+
+
+def test_ttm_falls_back_to_annual_without_prior_year_interim():
+    ct = d.cf_table(_cf([(2025, 4, "A", "CFS", "ocf", 100), (2026, 2, "A", "CFS", "ocf", 50)]))
+    t, lab = d.ttm_cf(ct, "A", 2025)
+    assert lab == "2025 연간" and t["ocf"] == 100
+
+
+def test_score_direction_loss_and_financial_exclusion():
+    df = pd.DataFrame({
+        "per": [5.0, 20.0, np.nan, 8.0], "loss": [False, False, True, False],
+        "debt": [0.5, 2.0, 1.0, 0.1], "fin": [False, False, False, True],
+        "roe_avg": [0.2, 0.05, 0.1, 0.15],
+    }, index=["cheap", "pricey", "loss", "bank"])
+    d.score(df)
+    assert df.at["cheap", "s_per"] > df.at["pricey", "s_per"] > df.at["loss", "s_per"]  # 낮은 PER 이 좋고, 적자는 맨 아래
+    assert np.isnan(df.at["bank", "s_debt"])  # 금융업은 부채비율을 쓰지 않는다
+    assert df.at["cheap", "s_debt"] > df.at["pricey", "s_debt"]
+    assert df.at["cheap", "s_roe_avg"] == 100
+
+
+def test_filing_counts_skip_corrections_and_subsidiaries():
+    fl = pd.DataFrame({
+        "stock_code": ["000001"] * 5,
+        "rcept_dt": pd.to_datetime(["2026-01-05", "2026-02-05", "2026-03-05", "2026-04-05", "2022-01-01"]),
+        "report_nm": ["주요사항보고서(자기주식취득결정)", "[기재정정]주요사항보고서(자기주식취득결정)", "주식소각결정(자회사의 주요경영사항)",
+                      "기업설명회(IR)개최(안내공시)", "주식소각결정"],
+        "rcept_no": ["1", "2", "3", "4", "5"],
+    })
+    c, ev = d.filing_counts(fl, pd.Timestamp("2026-10-27"))
+    assert c["000001"]["buyback_3y"] == 1  # 정정 공시는 한 번만
+    assert c["000001"]["cancel_3y"] == 0  # 자회사 공시·3년 넘은 공시 제외
+    assert c["000001"]["ir_1y"] == 1 and c["000001"]["last_ir"] == "2026-04-05"
+    assert [e[0] for e in ev["000001"]] == ["2026-04-05", "2026-01-05"]

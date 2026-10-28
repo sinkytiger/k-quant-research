@@ -40,6 +40,8 @@ echo [news] exit %errorlevel% >> "%LOG%"
 echo [market_extra] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\collect_dart.py --update >> "%LOG%" 2>&1
 echo [dart] exit %errorlevel% >> "%LOG%"
+"%PY%" scripts\collect_corp_filings.py >> "%LOG%" 2>&1
+echo [corp_filings] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\paper_track.py --update --report >> "%LOG%" 2>&1
 echo [paper] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\build_dashboard.py >> "%LOG%" 2>&1
