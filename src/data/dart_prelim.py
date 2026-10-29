@@ -38,7 +38,8 @@ VALUE_COLS = ["rcept_no", "rcept_dt", "corp_code", "corp_name", "stock_code", "r
               "unit", "unit_won", "period", "period_src", "cur_start", "cur_end", "item", "label", "basis",
               "cur", "prev", "prev_rate", "prev_turn", "yoy", "yoy_rate", "yoy_turn", "prev_rate_calc", "yoy_rate_calc", "flags"]
 DOC_COLS = ["rcept_no", "rcept_dt", "corp_code", "corp_name", "stock_code", "report_nm", "fs", "correction", "subsidiary",
-            "status", "unit", "period", "period_src", "cur_start", "cur_end", "n_values", "mcap", "fin_ratio", "flags", "latest"]
+            "status", "unit", "period", "period_src", "cur_start", "cur_end", "n_values", "mcap", "fin_ratio", "flags", "latest",
+            "orig_dt"]
 PERIOD_ROWS = {"당기실적": "cur", "전기실적": "prev", "전년동기실적": "yoy", "당기누계실적": "cum", "전년동기누적실적": "yoy_cum"}
 
 _TARGET = re.compile(r"^(\[기재정정\])?(연결재무제표기준)?영업\(잠정\)실적\(공정공시\)(\(자회사의주요경영사항\))?$")
@@ -558,15 +559,18 @@ def parse_doc(meta: dict, b: bytes, caps: Caps | None = None, fin: pd.DataFrame 
     base = {c: meta.get(c, "") for c in ("rcept_no", "corp_code", "corp_name", "stock_code", "report_nm")}
     base["stock_code"] = str(base["stock_code"]).zfill(6) if str(base["stock_code"]).strip() else ""
     base["rcept_dt"] = pd.Timestamp(meta.get("rcept_dt") or str(meta["rcept_no"])[:8]).strftime("%Y-%m-%d")
-    base.update(fs=k["fs"], correction=k["correction"], subsidiary="")
+    base.update(fs=k["fs"], correction=k["correction"], subsidiary="", orig_dt="")
     try:
-        p = parse_html(doc_html(b))
+        html = doc_html(b)
+        p = parse_html(html)
     except (zipfile.BadZipFile, ValueError) as e:
         doc = {**base, "status": "error", "unit": "", "period": "", "cur_start": "", "cur_end": "", "n_values": 0,
                "mcap": float("nan"), "fin_ratio": float("nan"), "flags": f"error:{type(e).__name__}", "latest": False}
         return doc, []
     if k["subsidiary"]:
         base["subsidiary"] = p["subsidiary"] or "자회사"
+    if k["correction"]:
+        base["orig_dt"] = orig_date(html)
     p["flags"] |= check_periods(p["periods"], base["rcept_dt"])
     cs, ce = p["periods"].get("cur", ("", ""))
     mult = UNITS.get(p["unit"] or "", float("nan"))
@@ -591,15 +595,28 @@ def parse_doc(meta: dict, b: bytes, caps: Caps | None = None, fin: pd.DataFrame 
     return doc, vals
 
 
+def orig_date(html: str) -> str:
+    """기재정정 공시가 고친 원공시의 제출일 (「정정관련 공시서류제출일」), 못 읽으면 ''"""
+    t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+    m = re.search(r"정정관련\s*공시서류\s*제출일\s*(\d{4})\s*[년.-]\s*(\d{1,2})\s*[월.-]\s*(\d{1,2})", t)
+    return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else ""
+
+
 def mark_latest(docs: pd.DataFrame) -> pd.DataFrame:
-    """같은 회사·연결/별도·자회사·당기 기간에서 가장 늦은 접수번호(정정 반영본)만 latest=True."""
+    """같은 회사·연결/별도·자회사·당기 기간에서 가장 늦은 공시(정정 반영본)만 latest=True.
+    정정 공시는 고친 원공시의 제출일(orig_dt)에 놓고 순서를 매긴다: 원공시보다 늦게 나온 새 공시가 있으면
+    옛 공시의 정정이 그 새 공시를 밀어내지 않는다 (예: 삼성전자 2026-10-29 확정 공시 뒤에 10-08 잠정치 정정)."""
     d = docs.copy()
     if d.empty:
         return d
     key = ["corp_code", "fs", "subsidiary", "cur_start", "cur_end"]
     d["latest"] = False
     ok = d["status"].isin(["ok", "empty"])
-    last = d[ok].sort_values("rcept_no").groupby(key, dropna=False).tail(1).index
+    orig = d["orig_dt"].fillna("").astype(str) if "orig_dt" in d else pd.Series("", index=d.index)
+    rdt = d["rcept_dt"].astype(str).str[:10] if "rcept_dt" in d else d["rcept_no"].astype(str).str[:8].map(lambda x: f"{x[:4]}-{x[4:6]}-{x[6:]}")
+    d["_chain"] = orig.where(orig != "", rdt)
+    last = d[ok].sort_values(["_chain", "rcept_no"]).groupby(key, dropna=False).tail(1).index
+    d = d.drop(columns="_chain")
     d.loc[last, "latest"] = True
     return d
 
@@ -622,7 +639,9 @@ def load_docs() -> pd.DataFrame:
         return pd.DataFrame(columns=DOC_COLS)
     d = pd.read_csv(p, dtype={"rcept_no": str, "corp_code": str, "stock_code": str}, encoding="utf-8-sig",
                     keep_default_na=False, na_values=[""])
-    for c in ("subsidiary", "flags", "unit", "period", "period_src", "cur_start", "cur_end"):
+    if "orig_dt" not in d:
+        d["orig_dt"] = ""
+    for c in ("subsidiary", "flags", "unit", "period", "period_src", "cur_start", "cur_end", "orig_dt"):
         d[c] = d[c].fillna("")
     return d
 
@@ -633,8 +652,8 @@ def save(docs: pd.DataFrame, vals: pd.DataFrame) -> None:
     redo = set(docs["rcept_no"])
     d = pd.concat([x for x in (old_d[~old_d["rcept_no"].isin(redo)], docs) if len(x)] or [docs], ignore_index=True)
     v = pd.concat([x for x in (old_v[~old_v["rcept_no"].isin(redo)], vals) if len(x)] or [vals], ignore_index=True)
-    for c in ("subsidiary", "flags", "unit", "period", "period_src", "cur_start", "cur_end"):
-        d[c] = d[c].fillna("")
+    for c in ("subsidiary", "flags", "unit", "period", "period_src", "cur_start", "cur_end", "orig_dt"):
+        d[c] = d[c].fillna("") if c in d else ""
     d = mark_latest(d).sort_values(["rcept_dt", "rcept_no"])[DOC_COLS]
     v = v.reindex(columns=VALUE_COLS).sort_values(["rcept_dt", "rcept_no", "item", "basis"])
     values_path().parent.mkdir(parents=True, exist_ok=True)

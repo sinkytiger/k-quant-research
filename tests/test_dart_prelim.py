@@ -238,6 +238,23 @@ def test_latest_prefers_correction():
     assert P.mark_latest(d)["latest"].tolist() == [False, True, True]
 
 
+def test_old_correction_does_not_replace_newer_filing():
+    """삼성전자 3Q26: 10-29 확정 공시(800087) 뒤에 10-08 잠정치 정정(800099)이 나와도 확정 공시가 남는다."""
+    row = {"corp_code": "1", "fs": "연결", "subsidiary": "", "cur_start": "2026-07-01", "cur_end": "2026-09-30", "status": "ok"}
+    d = pd.DataFrame([
+        {**row, "rcept_no": "20261008800004", "rcept_dt": "2026-10-08", "orig_dt": ""},
+        {**row, "rcept_no": "20261029800087", "rcept_dt": "2026-10-29", "orig_dt": ""},
+        {**row, "rcept_no": "20261029800099", "rcept_dt": "2026-10-29", "orig_dt": "2026-10-08"},
+    ])
+    assert P.mark_latest(d)["latest"].tolist() == [False, True, False]
+
+
+def test_orig_date_reads_correction_header():
+    html = "<table><tr><td>2. 정정관련 공시서류제출일</td><td>2026년 10월 08일</td></tr></table>"
+    assert P.orig_date(html) == "2026-10-08"
+    assert P.orig_date("<p>정정 없음</p>") == ""
+
+
 def test_fetch_doc_caches_and_maps_errors(tmp_data, monkeypatch):
     calls = []
 
