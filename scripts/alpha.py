@@ -4,6 +4,7 @@
   python scripts/alpha.py submit "<식>"                                       # 제출 조건을 넘으면 검증 구간을 한 번 계산 (상한 20)
   python scripts/alpha.py status
   python scripts/alpha.py combo     # 단계 3: 검증 통과 알파 묶음 → 검증 구간 롱온리 A·B 진행 조건 (홀드아웃은 계산하지 않음)
+  python scripts/alpha.py holdout --confirm   # 단계 4: 사용자가 명시적으로 허락할 때만, 한 번 (alphas/holdout.json 이 잠금)
   python scripts/alpha.py keep      # 판정과 별개인 관심 목록: 발굴 구간 IC·롱숏·롱온리 중 하나라도 |t| ≥ 2 → alphas/keep.md
 
 재료: close ret volume value cap ep bp roe dy flow_inst flow_corp flow_indiv flow_foreign  (업종: sector)
@@ -24,9 +25,12 @@ import _boot  # noqa: F401
 from src import cli, config
 from src.alpha import engine
 from src.alpha import ops as aops
+from src.features.ic import daily_returns
+from src.universe import prices
 
 LOG_DIR = config.ROOT / "alphas"
 ATTEMPTS, SUBMISSIONS = LOG_DIR / "attempts.jsonl", LOG_DIR / "submissions.jsonl"
+COMBO, HOLDOUT = LOG_DIR / "combo.jsonl", LOG_DIR / "holdout.json"  # holdout.json = 결과이자 잠금
 
 
 def _read(p) -> list[dict]:
@@ -116,13 +120,59 @@ def cmd_combo() -> int:
     val.fields["combo"] = engine.combo_score(val, passed)
     m, _ = engine.evaluate(val, "combo")
     chk = engine.combo_check(val, val.fields["combo"])
-    _append(LOG_DIR / "combo.jsonl", {"ts": _now(), "alphas": passed, "validation": m, "long_only": chk})  # 보여 주기 전에 기록
+    _append(COMBO, {"ts": _now(), "alphas": passed, "validation": m, "long_only": chk})  # 보여 주기 전에 기록
     print(f"묶음 ({len(passed)}개, 순위 같은 비중 평균): " + " | ".join(passed))
     print(f"  검증: {_line(m)}")
     for k, c in chk.items():
         print(f"  롱온리 {k}({'동일' if k == 'A' else '시총'}가중) 누적 {c['cum']:+.1%} vs 유니버스 {c['universe_cum']:+.1%} "
               f"→ 초과 {c['cum_excess']:+.1%} (연 {c['excess_ann']:+.3f}, t {c['excess_t']:+.2f}) 홀드아웃 진행 조건: {'충족' if c['go'] else '불충족'}")
     print("홀드아웃은 사용자가 명시적으로 허락할 때 한 번만 연다.")
+    return 0
+
+
+def kodex_cum(days) -> float:
+    """기준선 KODEX200(fin_bt_v1 과 같음) 그 날들의 누적수익. 그 날들 값이 하나라도 없으면 멈춘다(0 으로 채우지 않음)."""
+    k = daily_returns(prices.load_bench("069500")["Close"].to_frame("k"))["k"]
+    miss = [d for d in days if d not in k.index or k.loc[d] != k.loc[d]]
+    if miss:
+        raise RuntimeError(f"KODEX200 값 없는 날 {len(miss)}개 (처음 {miss[0]:%Y-%m-%d}) → 기준선을 못 읽어 멈춘다")
+    return float((1 + k.loc[days]).prod() - 1)
+
+
+def cmd_holdout(confirm: bool) -> int:
+    """단계 4 (등록 문서). 묶음은 지금 검증 통과 알파 그대로, 전략은 검증 구간 진행 조건을 넘은 것만."""
+    if HOLDOUT.exists():
+        print(f"홀드아웃은 이미 열었다 ({HOLDOUT}). 다시 열지 않는다.")
+        return 1
+    passed = [s["expr"] for s in _read(SUBMISSIONS) if s["passed"]]
+    combos = _read(COMBO)
+    if not passed or not combos or combos[-1]["alphas"] != passed:
+        print("지금 검증 통과 알파로 돌린 묶음 검증(combo)이 없다 → 먼저 combo.")
+        return 1
+    go = [k for k, v in combos[-1]["long_only"].items() if v["go"]]
+    if not go:
+        print("검증 구간 진행 조건을 넘은 전략이 없다 → 홀드아웃을 쓰지 않는다.")
+        return 1
+    if not confirm:
+        print(f"홀드아웃 {engine.PERIODS['holdout']} 을 한 번만 연다: 묶음 {len(passed)}개, 전략 {go}. 사용자 허락 뒤 --confirm.")
+        return 1
+    ho = engine.load("holdout")
+    ho.fields["combo"] = engine.combo_score(ho, passed)
+    m, _ = engine.evaluate(ho, "combo")
+    lo = engine.combo_check(ho, ho.fields["combo"])
+    w0, w1 = lo["A"]["window"]
+    assert lo["B"]["window"] == [w0, w1], "A·B 기간이 다르다"
+    kodex = kodex_cum(ho.ok.index[(ho.ok.index >= w0) & (ho.ok.index <= w1)])
+    verdict = {s: bool(lo[s]["cum"] >= kodex and lo[s]["cum_excess"] > 0) for s in go}
+    rec = {"ts": _now(), "alphas": passed, "strategies": go, "long_only": lo, "kodex200_cum": kodex,
+           "verdict": verdict, "combo_ic_ls": m}
+    HOLDOUT.write_text(json.dumps(rec, ensure_ascii=False, indent=1, default=float), encoding="utf-8")  # 보여 주기 전에 기록 = 잠금
+    print(f"홀드아웃 {w0} ~ {w1}, 묶음 {len(passed)}개 | KODEX200 누적 {kodex:+.1%}")
+    for s in go:
+        c = lo[s]
+        print(f"  {s}({'동일' if s == 'A' else '시총'}가중) 누적 {c['cum']:+.1%} | 유니버스 대비 {c['cum_excess']:+.1%} (t {c['excess_t']:+.2f}, 보고만) "
+              f"→ 통과 {verdict[s]}  (누적 ≥ KODEX200 그리고 유니버스 대비 > 0)")
+    print(f"  참고(판정 무관): {_line(m)}")
     return 0
 
 
@@ -158,6 +208,7 @@ def main(argv=None) -> int:
     sub.add_parser("status")
     sub.add_parser("keep")
     sub.add_parser("combo")
+    sub.add_parser("holdout").add_argument("--confirm", action="store_true")
     a = ap.parse_args(argv)
     cli.setup("alpha")
     if a.cmd == "try":
@@ -168,6 +219,8 @@ def main(argv=None) -> int:
         return cmd_keep()
     if a.cmd == "combo":
         return cmd_combo()
+    if a.cmd == "holdout":
+        return cmd_holdout(a.confirm)
     return cmd_status()
 
 
