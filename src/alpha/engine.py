@@ -27,7 +27,7 @@ from src.universe import kis_master, marketcap, membership
 PERIODS = {"discovery": ("2016-06-01", "2021-12-30"), "validation": ("2022-01-03", "2025-09-29"),
            "holdout": ("2025-09-30", "2026-12-01")}
 H, REBAL, MIN_NAMES, TOP = 20, 20, 30, 0.2
-IC_T, LS_SHARPE, MAX_CORR, DUP_RHO, MAX_SUBMIT = 2.0, 0.5, 0.7, 0.95, 20
+IC_T, MAX_CORR, DUP_RHO, MAX_SUBMIT = 2.0, 0.7, 0.95, 20
 FLOWS = {"기관합계": "inst", "기타법인": "corp", "개인": "indiv", "외국인합계": "foreign"}
 
 
@@ -139,10 +139,9 @@ def evaluate(data: Data, expr: str) -> tuple[dict, pd.Series]:
 
 
 def submit_gates(m: dict, lr: pd.Series, prev: dict[str, pd.Series]) -> tuple[dict, dict]:
-    """제출 조건 1~4 (발굴 구간). prev: 이미 제출한 알파의 발굴 구간 롱숏 일별 수익."""
+    """제출 조건 (발굴 구간). v3 에서 롱숏 샤프 ≥ 0.5 를 뺐다(2026-12-03_alpha_factory_v3.md). prev: 이미 제출한 알파의 발굴 구간 롱숏 일별 수익."""
     corr = {k: float(lr.corr(v)) for k, v in prev.items()}
     g = {"ic_t>=2.0": bool(m["ic_mean"] > 0 and m["ic_t"] >= IC_T),
-         "ls_sharpe>=0.5": bool(m["ls_sharpe"] >= LS_SHARPE),
          "corr<0.7": all(c < MAX_CORR for c in corr.values()),
          "not_known": bool(abs(m["known_rho"]) < DUP_RHO)}
     return g, corr
