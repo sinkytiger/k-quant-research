@@ -149,3 +149,26 @@ def submit_gates(m: dict, lr: pd.Series, prev: dict[str, pd.Series]) -> tuple[di
 
 def validation_pass(m: dict) -> bool:
     return bool(m["ic_mean"] > 0 and m["ic_t"] >= IC_T and m["ls_total"] > 0)
+
+
+def combo_score(data: Data, exprs: list[str]) -> pd.DataFrame:
+    """단계 3 묶음 점수: 알파마다 그날 유니버스 안 백분위 순위 → 같은 비중 평균. 값이 없는 알파는 그 종목 평균에서 빠진다."""
+    ops = aops.Ops(data.ok, data.sector)
+    ranks = [aops.evaluate(e, data.fields, ops).reindex_like(data.ok).where(data.ok).rank(axis=1, pct=True) for e in exprs]
+    return pd.concat(ranks).groupby(level=0).mean()
+
+
+def combo_check(data: Data, score: pd.DataFrame) -> dict:
+    """단계 3 홀드아웃 진행 조건: 묶음 상위 20% 롱온리 A(동일)·B(시총)가 같은 가중 유니버스 대비 누적 초과 > 0."""
+    s, e = PERIODS[data.phase]
+    ones = pd.DataFrame(1.0, index=data.ok.index, columns=data.ok.columns)
+    out = {}
+    for k, size in (("A", None), ("B", data.fields["cap"])):
+        r = bt.run(data.tr, score, data.ok, s, e, rebalance_every=REBAL, top_frac=TOP, size=size)
+        u = bt.run(data.tr, ones, data.ok, s, e, rebalance_every=REBAL, top_frac=1.0, size=size)["ret"]
+        d = r.index[r.index > r.index[r["n_hold"] > 0][0]]
+        cum, ucum = float((1 + r["ret"].loc[d]).prod() - 1), float((1 + u.loc[d]).prod() - 1)
+        ex = bt.excess_test(r["ret"].loc[d], u.loc[d])
+        out[k] = {"cum": cum, "universe_cum": ucum, "cum_excess": cum - ucum, "excess_ann": float(ex["excess_ann"]),
+                  "excess_t": float(ex["excess_t"]), "go": cum > ucum, "window": [f"{d[0]:%Y-%m-%d}", f"{d[-1]:%Y-%m-%d}"]}
+    return out

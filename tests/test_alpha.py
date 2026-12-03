@@ -88,3 +88,17 @@ def test_long_short_run_is_market_neutral_and_costed():
     trade = out.index[out["turnover"] > 0][0]
     assert out.loc[trade, "cost"] == pytest.approx(0.5 * 0.00065 + 0.5 * 0.00265)  # 롱 0.5 매수 + 숏 0.5 매도
     assert out.loc[out.index > trade, "gross"].abs().max() < 1e-12  # 모두 같이 오르면 손익 0
+
+
+def test_combo_score_is_mean_of_universe_ranks_skipping_missing():
+    from src.alpha import engine
+    fields, uni, sector = _data()
+    fields["half"] = -fields["close"].copy()
+    fields["half"].iloc[:, 1::2] = np.nan  # 홀수 종목은 이 알파 값이 없다
+    data = engine.Data("validation", fields, fields["close"], uni, sector, {})
+    c = engine.combo_score(data, ["close", "half"])
+    r1 = fields["close"].where(uni).rank(axis=1, pct=True)
+    r2 = fields["half"].where(uni).rank(axis=1, pct=True)
+    exp = (r1.fillna(0) + r2.fillna(0)) / (r1.notna().astype(int) + r2.notna().astype(int))
+    assert np.allclose(c.to_numpy(), exp.to_numpy(), equal_nan=True)
+    assert c.where(~uni).isna().all().all()

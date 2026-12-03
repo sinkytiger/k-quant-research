@@ -3,6 +3,7 @@
   python scripts/alpha.py try "rank(ts_sum(flow_foreign, 20))" "<식2>" ...   # 발굴 구간만. 모든 시도가 alphas/attempts.jsonl 에 남는다
   python scripts/alpha.py submit "<식>"                                       # 제출 조건을 넘으면 검증 구간을 한 번 계산 (상한 20)
   python scripts/alpha.py status
+  python scripts/alpha.py combo     # 단계 3: 검증 통과 알파 묶음 → 검증 구간 롱온리 A·B 진행 조건 (홀드아웃은 계산하지 않음)
   python scripts/alpha.py keep      # 판정과 별개인 관심 목록: 발굴 구간 IC·롱숏·롱온리 중 하나라도 |t| ≥ 2 → alphas/keep.md
 
 재료: close ret volume value cap ep bp roe dy flow_inst flow_corp flow_indiv flow_foreign  (업종: sector)
@@ -106,6 +107,25 @@ def cmd_status() -> int:
     return 0
 
 
+def cmd_combo() -> int:
+    passed = [s["expr"] for s in _read(SUBMISSIONS) if s["passed"]]
+    if not passed:
+        print("검증 통과 알파 0개 → 멈춘다(홀드아웃을 쓰지 않는다).")
+        return 1
+    val = engine.load("validation")
+    val.fields["combo"] = engine.combo_score(val, passed)
+    m, _ = engine.evaluate(val, "combo")
+    chk = engine.combo_check(val, val.fields["combo"])
+    _append(LOG_DIR / "combo.jsonl", {"ts": _now(), "alphas": passed, "validation": m, "long_only": chk})  # 보여 주기 전에 기록
+    print(f"묶음 ({len(passed)}개, 순위 같은 비중 평균): " + " | ".join(passed))
+    print(f"  검증: {_line(m)}")
+    for k, c in chk.items():
+        print(f"  롱온리 {k}({'동일' if k == 'A' else '시총'}가중) 누적 {c['cum']:+.1%} vs 유니버스 {c['universe_cum']:+.1%} "
+              f"→ 초과 {c['cum_excess']:+.1%} (연 {c['excess_ann']:+.3f}, t {c['excess_t']:+.2f}) 홀드아웃 진행 조건: {'충족' if c['go'] else '불충족'}")
+    print("홀드아웃은 사용자가 명시적으로 허락할 때 한 번만 연다.")
+    return 0
+
+
 def cmd_keep() -> int:
     """관심 목록(판정 무관). 제출 조건·통과 기준은 바꾸지 않는다. 롱숏 t 는 샤프 × √연수 근사."""
     rows = {}
@@ -137,6 +157,7 @@ def main(argv=None) -> int:
     sub.add_parser("submit").add_argument("expr")
     sub.add_parser("status")
     sub.add_parser("keep")
+    sub.add_parser("combo")
     a = ap.parse_args(argv)
     cli.setup("alpha")
     if a.cmd == "try":
@@ -145,6 +166,8 @@ def main(argv=None) -> int:
         return cmd_submit(a.expr)
     if a.cmd == "keep":
         return cmd_keep()
+    if a.cmd == "combo":
+        return cmd_combo()
     return cmd_status()
 
 
