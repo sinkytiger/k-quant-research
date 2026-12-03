@@ -1,5 +1,5 @@
 @echo off
-REM K-Quant 주간 점검: 데이터 상태 + 페이퍼 게이트 리포트 + DART 재무·현금흐름 갱신 + 발굴 데이터북 + 데이터 백업(OneDrive\KQuantBackup)
+REM K-Quant 주간 점검: 데이터 상태 + 페이퍼 게이트 리포트 + DART 재무·현금흐름·잠정실적 갱신 + 발굴 데이터북 + 데이터 백업(OneDrive\KQuantBackup)
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
@@ -24,6 +24,9 @@ if /i not "%~1"=="force" (
 echo [fin] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\collect_cf.py --update >> "%LOG%" 2>&1
 echo [cf] exit %errorlevel% >> "%LOG%"
+REM 잠정실적: 알파 공장 v3 페이퍼(alpha_factory_v3_B) 신호 재료. 원문 캐시가 있어 새 공시만 받는다
+"%PY%" scripts\collect_prelim.py --since 2026-12-01 --universe >> "%LOG%" 2>&1
+echo [prelim] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\export_discover.py >> "%LOG%" 2>&1
 echo [discover_xlsx] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\backup_data.py >> "%LOG%" 2>&1

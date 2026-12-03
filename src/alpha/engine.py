@@ -67,10 +67,11 @@ class Data:
         return self._uew
 
 
-def load(phase: str) -> Data:
+def load(phase: str, end: str | None = None) -> Data:
+    """end 를 주면 그 날까지 자른다(페이퍼 추적처럼 등록 구간 밖에서 쓸 때). 아니면 구간 끝."""
     raw = _raw()
     days = raw["price"].dropna(how="all").index
-    days = days[days <= pd.Timestamp(PERIODS[phase][1])]
+    days = days[days <= pd.Timestamp(end or PERIODS[phase][1])]
     cols = raw["price"].columns
 
     def cut(df):

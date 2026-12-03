@@ -26,7 +26,17 @@ def do_update(log) -> dict:
     out_dir().mkdir(parents=True, exist_ok=True)
     gates = {}
     for name, d in defs.items():
-        port = paper.nav(d["weights"], d["start"])
+        if d.get("type") == "signal":
+            try:
+                port, target = paper.signal_nav(d)
+            except Exception as e:  # 신호 재료를 못 읽으면 이 포트폴리오만 건너뛴다(이전 결과 파일은 그대로 둔다)
+                log.error("%s: 신호 계산 실패 — %s", name, e)
+                gates[name] = {"status": d.get("status"), "error": str(e)[:300], "pass": False}
+                continue
+            target.sort_values(ascending=False).to_frame("weight").to_csv(
+                out_dir() / f"target_{name}.csv", encoding="utf-8-sig")  # 마지막 신호일 목표 비중 (실주문 없음)
+        else:
+            port = paper.nav(d["weights"], d["start"])
         bench = paper.series(d["benchmark"])
         bret = bench.pct_change(fill_method=None).reindex(port.index).fillna(0.0)
         if len(port):

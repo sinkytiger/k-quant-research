@@ -7,5 +7,17 @@
     "status": "paper",
     "added": "2026-09-28",
     "rebuild_note": "2026-09-25 PC 고장으로 이전 페이퍼 기록 소실. 이 날짜부터 새로 시작."
+  },
+  "alpha_factory_v3_B": {
+    "description": "알파 공장 v3 묶음(검증 통과 3개 순위 같은 비중 평균) 상위 20% 시총가중, 20거래일마다. 홀드아웃 1회 통과(2026-12-03, docs/prereg/2026-12-03_alpha_factory_v3.md 부록 1). 6개월 페이퍼 추적, 실주문 없음.",
+    "type": "signal",
+    "alphas": ["rank(pe_age) - rank(ts_max(ret, 20))", "rank(pe_age) + rank(ep)", "-ts_corr(close, volume, 20)"],
+    "top_frac": 0.2,
+    "weighting": "cap",
+    "rebalance_every": 20,
+    "benchmark": "069500",
+    "start": "2026-12-03",
+    "status": "paper",
+    "added": "2026-12-03"
   }
 }

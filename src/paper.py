@@ -6,6 +6,8 @@
 - 고정 비중 포트폴리오: 시작일 다음 거래일 종가에 매수, 매월 첫 거래일 종가에 목표 비중으로 재조정.
 - 비용: ETF 는 증권거래세가 없다(매수·매도 0.05%). 주식은 kr_retail(0.065% / 0.265%).
 - 수익 기준: ETF 수정가는 분배금 포함(총수익), 주식은 가격수익률. 벤치도 같은 종류끼리 비교한다.
+- 신호 포트폴리오(type=signal, 알파 공장 묶음): 백테스트 엔진 그대로 — start 날부터 rebalance_every 거래일마다
+  t 종가 신호 → t+1 종가 체결, kr_retail, 총수익. 데이터가 늦게 들어와도 공시 접수일 기준이라 다시 계산하면 그대로 맞는다.
 - 게이트(기획서 7장): 완료 6개월 이상 AND 누적 순수익 > 벤치 AND 월 초과수익 t ≥ 1.96.
   통과해도 모의계좌까지만. 실주문은 하지 않는다.
 """
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from src import backtest as bt
 from src import config
 from src.backtest import CostModel
 from src.stats import nw_tstat
@@ -75,6 +78,27 @@ def nav(weights: dict[str, float], start, closes: dict[str, pd.Series] | None = 
         rows.append({"date": d, "nav": value, "ret": value / prev - 1, "cost": c})
         prev = value
     return pd.DataFrame(rows).set_index("date")
+
+
+def signal_nav(spec: dict, data=None) -> tuple[pd.DataFrame, pd.Series]:
+    """(일별 nav·ret·cost·n_hold — 첫 매수일부터, 마지막 신호일의 목표 비중). data 는 engine.load 결과(테스트용)."""
+    from src.alpha import engine
+
+    data = data or engine.load("paper", end="2100-12-31")
+    score = engine.combo_score(data, spec["alphas"])
+    size = data.fields["cap"] if spec["weighting"] == "cap" else None
+    idx = data.ok.index[data.ok.index >= pd.Timestamp(spec["start"])]
+    if idx.empty:
+        return pd.DataFrame(columns=["nav", "ret", "cost", "n_hold"]), pd.Series(dtype=float)
+    k = spec["rebalance_every"]
+    r = bt.run(data.tr, score, data.ok, idx[0], idx[-1], rebalance_every=k, top_frac=spec["top_frac"], size=size)
+    last = idx[::k][-1]
+    target = bt.target_weights(score.loc[last], data.ok.loc[last], spec["top_frac"], None if size is None else size.loc[last])
+    held = r.index[r["n_hold"] > 0]
+    if held.empty:
+        return pd.DataFrame(columns=["nav", "ret", "cost", "n_hold"]), target.rename(f"{last:%Y-%m-%d}")
+    r = r.loc[held[0]:]
+    return r.assign(nav=(1 + r["ret"]).cumprod())[["nav", "ret", "cost", "n_hold"]], target.rename(f"{last:%Y-%m-%d}")
 
 
 def gate(port: pd.DataFrame, bench_ret: pd.Series) -> dict:
