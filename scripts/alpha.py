@@ -1,0 +1,123 @@
+"""알파 공장 (docs/prereg/2026-12-03_alpha_factory.md). 결과는 개인 연구 메모이고 투자 권유가 아니다.
+
+  python scripts/alpha.py try "rank(ts_sum(flow_foreign, 20))" "<식2>" ...   # 발굴 구간만. 모든 시도가 alphas/attempts.jsonl 에 남는다
+  python scripts/alpha.py submit "<식>"                                       # 제출 조건을 넘으면 검증 구간을 한 번 계산 (상한 20)
+  python scripts/alpha.py status
+
+재료: close ret volume value cap ep bp roe dy flow_inst flow_corp flow_indiv flow_foreign  (업종: sector)
+연산자: rank zscore group_neutralize(x, sector) group_rank(x, sector) log abs sign
+        ts_mean ts_sum ts_std ts_min ts_max ts_rank ts_delta delay decay_linear (x, d)  ts_corr(x, y, d)
+창 d: 5 10 20 60 120 250
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime
+
+import _boot  # noqa: F401
+
+from src import cli, config
+from src.alpha import engine
+from src.alpha import ops as aops
+
+LOG_DIR = config.ROOT / "alphas"
+ATTEMPTS, SUBMISSIONS = LOG_DIR / "attempts.jsonl", LOG_DIR / "submissions.jsonl"
+
+
+def _read(p) -> list[dict]:
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.exists() else []
+
+
+def _append(p, rec: dict) -> None:
+    LOG_DIR.mkdir(exist_ok=True)
+    with p.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False, default=float) + "\n")
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _line(m: dict) -> str:
+    return (f"IC {m['ic_mean']:+.4f} t {m['ic_t']:+.2f} | 롱숏 연 {m['ls_ann']:+.3f} 샤프 {m['ls_sharpe']:+.2f} "
+            f"회전 {m['ls_turnover_ann']:.1f} MDD {m['ls_mdd']:+.2f} | 롱온리 초과 {m['lo_excess_ann']:+.3f} t {m['lo_excess_t']:+.2f}"
+            f" | 가장 닮은 기존 피처 {m['nearest_known']} ρ {m['known_rho']:+.2f} | 커버리지 {m['coverage']:.0%}")
+
+
+def _prev(disc, subs) -> dict:
+    return {s["expr"]: engine.evaluate(disc, s["expr"])[1] for s in subs}
+
+
+def cmd_try(exprs: list[str]) -> int:
+    disc = engine.load("discovery")
+    prev = _prev(disc, _read(SUBMISSIONS))
+    for e in exprs:
+        try:
+            canon = aops.canonical(e, disc.fields)
+            m, lr = engine.evaluate(disc, canon)
+        except ValueError as err:
+            print(f"✗ {e}\n  {err}")
+            continue
+        g, corr = engine.submit_gates(m, lr, prev)
+        _append(ATTEMPTS, {"ts": _now(), "expr": canon, "phase": "discovery", **m, "gates": g,
+                           "max_corr_submitted": max(corr.values(), default=None)})
+        print(f"{'○' if all(g.values()) else '·'} {canon}\n  {_line(m)}\n  제출 조건: {g}")
+    print(f"시도 기록 {len(_read(ATTEMPTS))}건 (alphas/attempts.jsonl)")
+    return 0
+
+
+def cmd_submit(expr: str) -> int:
+    subs = _read(SUBMISSIONS)
+    if len(subs) >= engine.MAX_SUBMIT:
+        print(f"제출 상한 {engine.MAX_SUBMIT}개를 다 썼다.")
+        return 1
+    disc = engine.load("discovery")
+    canon = aops.canonical(expr, disc.fields)
+    if canon in {s["expr"] for s in subs}:
+        print("이미 제출한 식이다.")
+        return 1
+    m, lr = engine.evaluate(disc, canon)
+    g, corr = engine.submit_gates(m, lr, _prev(disc, subs))
+    _append(ATTEMPTS, {"ts": _now(), "expr": canon, "phase": "discovery", **m, "gates": g,
+                       "max_corr_submitted": max(corr.values(), default=None), "submit_request": True})
+    print(f"{canon}\n  발굴: {_line(m)}\n  제출 조건: {g}")
+    if not all(g.values()):
+        print("제출 조건 불충족 → 검증 구간을 열지 않는다(제출 수에 세지 않음).")
+        return 1
+    vm, _ = engine.evaluate(engine.load("validation"), canon)
+    rec = {"n": len(subs) + 1, "ts": _now(), "expr": canon, "discovery": m, "gates": g,
+           "corr_submitted": corr, "validation": vm, "passed": engine.validation_pass(vm)}
+    _append(SUBMISSIONS, rec)  # 결과를 보여 주기 전에 먼저 기록
+    print(f"  검증: {_line(vm)}\n  제출 #{rec['n']} 검증 통과: {rec['passed']}  (IC>0·t≥{engine.IC_T}·롱숏 누적>0)")
+    print("제출 기록을 시도 기록과 함께 커밋한다 (등록 문서 단계 2).")
+    return 0
+
+
+def cmd_status() -> int:
+    att, subs = _read(ATTEMPTS), _read(SUBMISSIONS)
+    print(f"발굴 시도 {len(att)}건, 제출 {len(subs)}/{engine.MAX_SUBMIT}, 검증 통과 {sum(s['passed'] for s in subs)}개 "
+          f"(우연 기대 {len(subs) * 0.023:.1f}개)")
+    for s in subs:
+        print(f"  #{s['n']} {'통과' if s['passed'] else '불통과'} {s['expr']}\n     검증: {_line(s['validation'])}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("try").add_argument("exprs", nargs="+")
+    sub.add_parser("submit").add_argument("expr")
+    sub.add_parser("status")
+    a = ap.parse_args(argv)
+    cli.setup("alpha")
+    if a.cmd == "try":
+        return cmd_try(a.exprs)
+    if a.cmd == "submit":
+        return cmd_submit(a.expr)
+    return cmd_status()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

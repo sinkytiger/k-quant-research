@@ -53,8 +53,10 @@ def target_weights(score: pd.Series, ok: pd.Series, top_frac: float,
 
 def run(close: pd.DataFrame, score: pd.DataFrame, ok: pd.DataFrame, start, end,
         rebalance_every: int = 20, top_frac: float = 0.2, cost: CostModel = KR_RETAIL,
-        delay: int = 1, size: pd.DataFrame | None = None) -> pd.DataFrame:
-    """일별 결과: ret(비용 차감), gross, cost, turnover, n_hold."""
+        delay: int = 1, size: pd.DataFrame | None = None, weigher=None) -> pd.DataFrame:
+    """일별 결과: ret(비용 차감), gross, cost, turnover, n_hold.
+    weigher(t) → 목표 비중 Series 를 주면 상위 분위 대신 그것을 쓴다(음수 = 숏, 합 0 이면 달러 중립).
+    숏을 늘리면 매도 비용, 줄이면 매수 비용. 대차 수수료는 없다."""
     close = close.dropna(how="all")
     rets = daily_returns(close).fillna(0.0)  # 상폐 후 NaN → 0 (현금화)
     idx = close.index[(close.index >= pd.Timestamp(start)) & (close.index <= pd.Timestamp(end))]
@@ -64,8 +66,8 @@ def run(close: pd.DataFrame, score: pd.DataFrame, ok: pd.DataFrame, start, end,
     for t in signal_days:
         j = pos[t] + delay
         if j < len(close.index) and close.index[j] <= idx[-1]:
-            trades[close.index[j]] = target_weights(score.loc[t], ok.loc[t], top_frac,
-                                                     None if size is None else size.loc[t])
+            trades[close.index[j]] = weigher(t) if weigher else target_weights(
+                score.loc[t], ok.loc[t], top_frac, None if size is None else size.loc[t])
 
     w = pd.Series(dtype=float)
     out = []
