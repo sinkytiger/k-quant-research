@@ -2,6 +2,7 @@
 
   python scripts/run_fin_bt.py --phase insample
   python scripts/run_fin_bt.py --phase holdout --confirm     # 한 번만. fin_factor_v1 IC 홀드아웃도 같이 판정
+  python scripts/run_fin_bt.py --id fin_bt_v2 --phase insample   # 하위 40% 제외 (docs/prereg/2026-12-03_fin_backtest_v2.md)
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ from src.universe import marketcap, membership, prices
 PREREG_ID = "fin_bt_v1"
 PERIODS = {"insample": ("2016-06-01", "2025-09-29"), "holdout": ("2025-09-30", None)}
 REBAL, TOP, T_IN = 20, 0.20, 2.24
+# 상위 보유 비율, 홀드아웃 끝(None = 데이터 끝). v2 = ep 하위 40% 제외·홀드아웃 끝 고정, 나머지는 v1 과 같다
+VERSIONS = {"fin_bt_v1": (0.20, None), "fin_bt_v2": (0.60, "2026-12-01")}
 
 
 def lock_path():
@@ -53,6 +56,17 @@ def diagnostics(ep: pd.DataFrame, ok: pd.DataFrame, cap: pd.DataFrame, start, en
             "mcap_rank_pct_median": float(pd.Series(ranks).median()) if ranks else None}
 
 
+def ref_excess(r: dict, days) -> dict:
+    """참고(판정 무관, v2 문서): ep 있는 종목 유니버스 대비 초과, 평가 날짜 앞·뒤 절반별 같은 가중 유니버스 대비 초과."""
+    halves = {"first_half": days[: len(days) // 2], "second_half": days[len(days) // 2:]}
+    out = {}
+    for s, base, base_ep in (("A_ew", "U_ew", "Uep_ew"), ("B_cw", "U_cw", "Uep_cw")):
+        out[s] = {"vs_ep_universe": bt.excess_test(r[s], r[base_ep])}
+        for k, d in halves.items():
+            out[s][k] = {"window": [f"{d[0]:%Y-%m-%d}", f"{d[-1]:%Y-%m-%d}"], **bt.excess_test(r[s].loc[d], r[base].loc[d])}
+    return out
+
+
 def run_phase(log, phase: str) -> dict:
     start, end = PERIODS[phase]
     codes = membership.all_members()
@@ -62,12 +76,15 @@ def run_phase(log, phase: str) -> dict:
     cap = marketcap.cap_panel(codes).reindex(index=price.index, columns=price.columns)
     ep = fu.features(dart_fin.load_all(), cap)["ep"]
     ones = pd.DataFrame(1.0, index=price.index, columns=price.columns)
+    has_ep = ok & ep.reindex(index=ok.index, columns=ok.columns).notna()
     end = end or f"{price.index.max():%Y-%m-%d}"
     runs = {
         "A_ew": bt.run(trc, ep, ok, start, end, rebalance_every=REBAL, top_frac=TOP),
         "B_cw": bt.run(trc, ep, ok, start, end, rebalance_every=REBAL, top_frac=TOP, size=cap),
         "U_ew": bt.run(trc, ones, ok, start, end, rebalance_every=REBAL, top_frac=1.0),
         "U_cw": bt.run(trc, ones, ok, start, end, rebalance_every=REBAL, top_frac=1.0, size=cap),
+        "Uep_ew": bt.run(trc, ones, has_ep, start, end, rebalance_every=REBAL, top_frac=1.0),
+        "Uep_cw": bt.run(trc, ones, has_ep, start, end, rebalance_every=REBAL, top_frac=1.0, size=cap),
     }
     k = daily_returns(prices.load_bench("069500")["Close"].to_frame("k"))["k"]
     first = runs["A_ew"].index[runs["A_ew"]["n_hold"] > 0][0]
@@ -89,9 +106,11 @@ def run_phase(log, phase: str) -> dict:
             "c2_t": bool((ex["excess_t"] or 0) >= T_IN),
             "c2h_excess_pos": bool((1 + r[s]).prod() > (1 + r[base]).prod()),
         }
-    yearly = pd.DataFrame({"A_ew": r["A_ew"], "U_ew": r["U_ew"]}).groupby(lambda d: d.year).apply(lambda g: (1 + g).prod() - 1)
+    yearly = pd.DataFrame(r).groupby(lambda d: d.year).apply(lambda g: (1 + g).prod() - 1)
     res["ref"] = {"diagnostics": diagnostics(ep, ok, cap, days[0], days[-1]),
-                  "yearly_A_minus_Uew": {int(y): float(v["A_ew"] - v["U_ew"]) for y, v in yearly.iterrows()}}
+                  "yearly_A_minus_Uew": {int(y): float(v["A_ew"] - v["U_ew"]) for y, v in yearly.iterrows()},
+                  "yearly_B_minus_Ucw": {int(y): float(v["B_cw"] - v["U_cw"]) for y, v in yearly.iterrows()},
+                  "excess": ref_excess(r, days)}
     pd.DataFrame(r).to_csv(config.OUTPUTS / f"prereg_{PREREG_ID}_{phase}_daily.csv", encoding="utf-8-sig")
     return res
 
@@ -108,13 +127,21 @@ def show(res: dict) -> None:
     ref = res.get("ref", {})
     print("참고 진단:", json.dumps(ref.get("diagnostics", {}), ensure_ascii=False))
     print("참고 연도별 A − 유니버스(동일가중):", {y: round(v, 3) for y, v in ref.get("yearly_A_minus_Uew", {}).items()})
+    print("참고 연도별 B − 유니버스(시총가중):", {y: round(v, 3) for y, v in ref.get("yearly_B_minus_Ucw", {}).items()})
+    for n, x in ref.get("excess", {}).items():
+        print(f"참고 {n}:", " | ".join(f"{k} {v.get('window', '')} 초과 연 {v['excess_ann']:+.3f} t {v['excess_t']:.2f}"
+                                       for k, v in x.items()))
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--phase", choices=list(PERIODS), required=True)
     ap.add_argument("--confirm", action="store_true")
+    ap.add_argument("--id", choices=list(VERSIONS), default="fin_bt_v1")
     a = ap.parse_args(argv)
+    global PREREG_ID, TOP
+    PREREG_ID, (TOP, ho_end) = a.id, VERSIONS[a.id]
+    PERIODS["holdout"] = ("2025-09-30", ho_end)
     log = cli.setup("run_fin_bt")
     config.OUTPUTS.mkdir(parents=True, exist_ok=True)
     ins_file = config.OUTPUTS / f"prereg_{PREREG_ID}_insample.json"
@@ -142,9 +169,10 @@ def main(argv=None) -> int:
         lock_path().write_text(json.dumps(res, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
         show(res)
         print("백테스트 홀드아웃 판정:", res["verdict"])
-        import run_fin_ic
+        if PREREG_ID == "fin_bt_v1":  # v2 등록 문서: IC 홀드아웃은 돌리지 않는다
+            import run_fin_ic
 
-        run_fin_ic.main(["--phase", "holdout", "--confirm"])
+            run_fin_ic.main(["--phase", "holdout", "--confirm"])
     return 0
 
 
