@@ -3,6 +3,7 @@
   python scripts/alpha.py try "rank(ts_sum(flow_foreign, 20))" "<식2>" ...   # 발굴 구간만. 모든 시도가 alphas/attempts.jsonl 에 남는다
   python scripts/alpha.py submit "<식>"                                       # 제출 조건을 넘으면 검증 구간을 한 번 계산 (상한 20)
   python scripts/alpha.py status
+  python scripts/alpha.py keep      # 판정과 별개인 관심 목록: 발굴 구간 IC·롱숏·롱온리 중 하나라도 |t| ≥ 2 → alphas/keep.md
 
 재료: close ret volume value cap ep bp roe dy flow_inst flow_corp flow_indiv flow_foreign  (업종: sector)
 연산자: rank zscore group_neutralize(x, sector) group_rank(x, sector) log abs sign
@@ -104,18 +105,45 @@ def cmd_status() -> int:
     return 0
 
 
+def cmd_keep() -> int:
+    """관심 목록(판정 무관). 제출 조건·통과 기준은 바꾸지 않는다. 롱숏 t 는 샤프 × √연수 근사."""
+    rows = {}
+    for r in _read(ATTEMPTS):
+        yrs = (datetime.fromisoformat(r["window"][1]) - datetime.fromisoformat(r["window"][0])).days / 365.25
+        t = {"IC": r["ic_t"], "롱숏": r["ls_sharpe"] * yrs ** 0.5, "롱온리": r["lo_excess_t"]}
+        hit = {k: v for k, v in t.items() if abs(v) >= 2}
+        if hit:
+            rows[r["expr"]] = (r, hit)  # 같은 식은 마지막 기록
+    lines = ["# 관심 알파 목록 (판정 무관, 발굴 구간)", "",
+             "`python scripts/alpha.py keep` 이 alphas/attempts.jsonl 에서 만든다. IC·롱숏·롱온리 초과 중 하나라도 |t| ≥ 2.",
+             "IC 의 음수 t 는 반대 방향 순위가 의미 있다는 뜻이다. 롱숏·롱온리는 비용을 뺀 값이라 음수를 뒤집어도 그만큼 벌지 못한다(비용은 양쪽 다 낸다).",
+             "제출은 등록 문서의 제출 조건을 따로 넘어야 한다.", "",
+             "| 식 | 유의한 것 (t) | IC t | 롱숏 샤프 | 롱온리 초과 연 | 제출 조건 |", "|---|---|---:|---:|---:|---|"]
+    for e, (r, hit) in sorted(rows.items(), key=lambda x: -max(abs(v) for v in x[1][1].values())):
+        hs = ", ".join(f"{k} {v:+.2f}" for k, v in hit.items())
+        lines.append(f"| `{e}` | {hs} | {r['ic_t']:+.2f} | {r['ls_sharpe']:+.2f} | {r['lo_excess_ann']:+.3f} | "
+                     f"{'충족' if all(r['gates'].values()) else '불충족'} |")
+    text = "\n".join(lines) + "\n"
+    (LOG_DIR / "keep.md").write_text(text, encoding="utf-8")
+    print(text)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("try").add_argument("exprs", nargs="+")
     sub.add_parser("submit").add_argument("expr")
     sub.add_parser("status")
+    sub.add_parser("keep")
     a = ap.parse_args(argv)
     cli.setup("alpha")
     if a.cmd == "try":
         return cmd_try(a.exprs)
     if a.cmd == "submit":
         return cmd_submit(a.expr)
+    if a.cmd == "keep":
+        return cmd_keep()
     return cmd_status()
 
 
