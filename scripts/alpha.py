@@ -6,6 +6,7 @@
   python scripts/alpha.py keep      # 판정과 별개인 관심 목록: 발굴 구간 IC·롱숏·롱온리 중 하나라도 |t| ≥ 2 → alphas/keep.md
 
 재료: close ret volume value cap ep bp roe dy flow_inst flow_corp flow_indiv flow_foreign  (업종: sector)
+      v2 잠정실적: sur_rev sur_op sur_ni op_q pe_age
 연산자: rank zscore group_neutralize(x, sector) group_rank(x, sector) log abs sign
         ts_mean ts_sum ts_std ts_min ts_max ts_rank ts_delta delay decay_linear (x, d)  ts_corr(x, y, d)
 창 d: 5 10 20 60 120 250

@@ -105,11 +105,12 @@ def corp_dir() -> Path:
     return config.DATA / "raw" / "dart" / "list_corp"
 
 
-def fetch_corp(corp_code: str, bgn: str, end: str) -> pd.DataFrame:
-    """회사 하나의 bgn~end 공시 전 페이지 (회사를 지정하면 3개월 제한이 없다)."""
+def fetch_corp(corp_code: str, bgn: str, end: str, detail: str | None = None) -> pd.DataFrame:
+    """회사 하나의 bgn~end 공시 전 페이지 (회사를 지정하면 3개월 제한이 없다). detail: 공시상세유형(예: I002 공정공시)."""
     rows, page = [], 1
     while True:
-        j = _call({"corp_code": corp_code, "bgn_de": bgn, "end_de": end, "page_no": page, "page_count": 100})
+        q = {"corp_code": corp_code, "bgn_de": bgn, "end_de": end, "page_no": page, "page_count": 100}
+        j = _call({**q, "pblntf_detail_ty": detail} if detail else q)
         rows += j.get("list") or []
         if page >= int(j.get("total_page") or 0):
             break
@@ -121,8 +122,9 @@ def fetch_corp(corp_code: str, bgn: str, end: str) -> pd.DataFrame:
     return df[COLS].drop_duplicates("rcept_no")
 
 
-def load_corps() -> pd.DataFrame:
-    parts = [pd.read_csv(p, dtype=str, encoding="utf-8-sig").fillna("") for p in sorted(corp_dir().glob("*.csv"))] if corp_dir().exists() else []
+def load_corps(d: Path | None = None) -> pd.DataFrame:
+    d = d or corp_dir()
+    parts = [pd.read_csv(p, dtype=str, encoding="utf-8-sig").fillna("") for p in sorted(d.glob("*.csv"))] if d.exists() else []
     if not parts:
         return pd.DataFrame(columns=COLS)
     df = pd.concat(parts, ignore_index=True).drop_duplicates("rcept_no")

@@ -14,6 +14,7 @@ import pandas as pd
 
 from src import backtest as bt
 from src.alpha import ops as aops
+from src.alpha import prelim
 from src.data import dart_fin, flows
 from src.features import dividend as dv
 from src.features import fundamental as fu
@@ -39,7 +40,8 @@ def _raw() -> dict:
     if sector.empty:
         raise RuntimeError("KIS 업종을 읽지 못했다")
     return {"price": p["price"], "tr": p["close"], "volume": p["volume"], "cap": marketcap.cap_panel(codes),
-            "flows": {k: flows.flow_panel(codes, k) for k in FLOWS}, "fin": dart_fin.load_all(), "sector": sector}
+            "flows": {k: flows.flow_panel(codes, k) for k in FLOWS}, "fin": dart_fin.load_all(), "sector": sector,
+            "prelim": prelim.table()}  # v2 재료: 잠정실적 공시 한 줄씩 (시점 규칙은 prelim.panels)
 
 
 @dataclass
@@ -82,7 +84,8 @@ def load(phase: str) -> Data:
     dy = dv.features(price)["dy_ttm"]
     fields = {"close": price, "ret": daily_returns(price).reindex(days), "volume": volume, "value": value, "cap": cap,
               "ep": f["ep"], "bp": f["bp"], "roe": f["roe"], "dy": dy,
-              **{f"flow_{w}": flows.normalized_flow(v, value).reindex(days) for w, v in fp.items()}}
+              **{f"flow_{w}": flows.normalized_flow(v, value).reindex(days) for w, v in fp.items()},
+              **prelim.fields(raw["prelim"], days, cap)}  # 아는 날이 구간 끝 뒤인 공시는 panels 에서 빠진다
     pf = library.price_features(price)
     known = {k: pf[k] for k in ("low_vol", "tail", "mom_12_1", "rev_1m", "rel_60", "trend_120")}
     known["size"] = library.size_feature(cap)

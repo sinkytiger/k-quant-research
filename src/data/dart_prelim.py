@@ -3,7 +3,8 @@
 - 대상: 「영업(잠정)실적(공정공시)」, 「연결재무제표기준영업(잠정)실적(공정공시)」과 그 [기재정정].
   「(자회사의 주요경영사항)」은 자회사 실적이라 subsidiary 에 자회사명을 적어 따로 표시한다(지우지는 않는다).
   「…영업실적등에대한전망」은 실적이 아니라 전망이라 고르지 않는다.
-- 목록: src/data/dart.py 의 유가증권 월별 목록(raw/dart/list/) + 회사별 목록(load_corps()).
+- 목록: src/data/dart.py 의 유가증권 월별 목록(raw/dart/list/) + 회사별 목록(load_corps()) +
+  유니버스 이력 종목 중 유가증권 목록으로 다 덮이지 않는 회사의 공정공시(I002) 목록(raw/dart/list_corp_i002/, collect_prelim.py --lists).
 - 원문 캐시: raw/dart/prelim/<접수번호>.zip. 파싱 결과: raw/dart/prelim_values.csv(값), raw/dart/prelim_docs.csv(공시별 상태).
 - 표 구조(거래소 서식): 실적기간 표(당기·전기·전년동기·당기누계·전년동기누적 시작~끝) +
   실적내용 표(항목마다 당해실적·누계실적 두 줄, 열은 당기·전기·전기대비 증감율·전환·전년동기·전년동기대비 증감율·전환).
@@ -54,6 +55,11 @@ def doc_dir() -> Path:
     return config.DATA / "raw" / "dart" / "prelim"
 
 
+def i002_dir() -> Path:
+    """회사별 공정공시(I002) 목록. 발굴 탭이 쓰는 list_corp(전 유형) 과 섞지 않으려고 따로 둔다."""
+    return config.DATA / "raw" / "dart" / "list_corp_i002"
+
+
 def doc_path(rcept_no: str) -> Path:
     return doc_dir() / f"{rcept_no}.zip"
 
@@ -89,7 +95,7 @@ def select(listing: pd.DataFrame) -> pd.DataFrame:
 def targets(since, until=None) -> pd.DataFrame:
     """since~until 접수 잠정실적 공시 (유가증권 월별 목록 + 회사별 목록)."""
     a = dart.load_all(since, until)
-    c = dart.load_corps()
+    c = pd.concat([dart.load_corps(), dart.load_corps(i002_dir())], ignore_index=True)
     if not c.empty:
         c = c[c["rcept_dt"] >= pd.Timestamp(since)]
         if until is not None:
