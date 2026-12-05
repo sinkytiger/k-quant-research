@@ -62,3 +62,36 @@ def test_signal_nav_matches_backtest_engine_from_first_buy():
     assert target.sum() == pytest.approx(1.0) and len(target) == 2
     none, _ = paper.signal_nav({**spec, "start": "2026-12-01"}, data)
     assert none.empty
+
+
+def test_sector_matched_keeps_universe_sector_weights():
+    cap = pd.Series({"A": 60.0, "B": 20.0, "C": 20.0, "D": 50.0, "E": 30.0, "F": 20.0, "X": 900.0})
+    sector = pd.Series({"A": "G1", "B": "G1", "C": "G1", "D": "G2", "E": "G2", "F": "G2", "X": "G1"})
+    ok = pd.Series(True, index=cap.index).mask(cap.index == "X", False)  # 유니버스 밖 종목은 업종 비중에도 안 들어간다
+    w = paper.sector_matched(pd.Series({"A": 6, "B": 5, "D": 4, "C": 3, "E": 2, "F": 1, "X": 9}), ok, cap, sector, 0.34)
+    assert w.to_dict() == pytest.approx({"A": 0.375, "B": 0.125, "D": 0.5})  # G1 은 A·B 시총가중, G2 는 D
+    w = paper.sector_matched(pd.Series({"A": 6, "B": 5, "C": 4, "D": 3, "E": 2, "F": 1}), ok, cap, sector, 0.34)
+    assert w.to_dict() == pytest.approx({"A": 0.3, "B": 0.1, "C": 0.1, "D": 0.25, "E": 0.15, "F": 0.1})  # G2 고른 것 없음 → 업종 전체
+
+
+def test_signal_nav_cap_sector_and_bad_weighting():
+    import numpy as np
+
+    from src.alpha import engine
+
+    rng = np.random.default_rng(5)
+    idx = pd.bdate_range("2026-01-01", periods=40)
+    cols = [f"S{i}" for i in range(10)]
+    close = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0, 0.01, (40, 10)), axis=0)), idx, cols)
+    ok = pd.DataFrame(True, idx, cols)
+    sector = pd.Series(["G1"] * 5 + ["G2"] * 5, index=cols)
+    data = engine.Data("paper", {"close": close, "cap": close * 1e9}, close, ok, sector, {})
+    spec = {"alphas": ["close"], "top_frac": 0.2, "weighting": "cap_sector", "rebalance_every": 20, "start": "2026-01-05"}
+    port, target = paper.signal_nav(spec, data)
+    assert len(port) and target.sum() == pytest.approx(1.0)
+    by = target.groupby(sector).sum()
+    last = pd.Timestamp(target.name)
+    u = (close * 1e9).loc[last]
+    assert by.to_dict() == pytest.approx((u.groupby(sector).sum() / u.sum()).to_dict())
+    with pytest.raises(ValueError):
+        paper.signal_nav({**spec, "weighting": "cpa"}, data)

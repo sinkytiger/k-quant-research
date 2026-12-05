@@ -80,20 +80,43 @@ def nav(weights: dict[str, float], start, closes: dict[str, pd.Series] | None = 
     return pd.DataFrame(rows).set_index("date")
 
 
+def sector_matched(score: pd.Series, ok: pd.Series, cap: pd.Series, sector: pd.Series, top_frac: float) -> pd.Series:
+    """점수 상위 top_frac 은 그대로 고르고, 업종 비중은 그날 유니버스 시총가중 업종 비중에 맞춘다
+    (docs/prereg/2026-12-05_paper_b_controls.md). 업종 안은 고른 종목 시총가중, 고른 종목이 없는 업종은 그 업종 전체."""
+    u = cap.where(ok & (cap > 0)).dropna()
+    if u.empty:
+        return pd.Series(dtype=float)
+    pick = bt.target_weights(score, ok, top_frac).index
+    out = []
+    for names in u.groupby(sector.reindex(u.index).fillna("기타")).groups.values():
+        chosen = names.intersection(pick)
+        base = u[chosen if len(chosen) else names]
+        out.append(base / base.sum() * (u[names].sum() / u.sum()))
+    return pd.concat(out)
+
+
 def signal_nav(spec: dict, data=None) -> tuple[pd.DataFrame, pd.Series]:
     """(일별 nav·ret·cost·n_hold — 첫 매수일부터, 마지막 신호일의 목표 비중). data 는 engine.load 결과(테스트용)."""
     from src.alpha import engine
 
+    if spec["weighting"] not in ("cap", "equal", "cap_sector"):
+        raise ValueError(f"모르는 weighting: {spec['weighting']}")
     data = data or engine.load("paper", end="2100-12-31")
     score = engine.combo_score(data, spec["alphas"])
-    size = data.fields["cap"] if spec["weighting"] == "cap" else None
+    cap, f = data.fields.get("cap"), spec["top_frac"]
+
+    def weigh(t):
+        if spec["weighting"] == "cap_sector":
+            return sector_matched(score.loc[t], data.ok.loc[t], cap.loc[t], data.sector, f)
+        return bt.target_weights(score.loc[t], data.ok.loc[t], f, cap.loc[t] if spec["weighting"] == "cap" else None)
+
     idx = data.ok.index[data.ok.index >= pd.Timestamp(spec["start"])]
     if idx.empty:
         return pd.DataFrame(columns=["nav", "ret", "cost", "n_hold"]), pd.Series(dtype=float)
     k = spec["rebalance_every"]
-    r = bt.run(data.tr, score, data.ok, idx[0], idx[-1], rebalance_every=k, top_frac=spec["top_frac"], size=size)
+    r = bt.run(data.tr, score, data.ok, idx[0], idx[-1], rebalance_every=k, weigher=weigh)
     last = idx[::k][-1]
-    target = bt.target_weights(score.loc[last], data.ok.loc[last], spec["top_frac"], None if size is None else size.loc[last])
+    target = weigh(last)
     held = r.index[r["n_hold"] > 0]
     if held.empty:
         return pd.DataFrame(columns=["nav", "ret", "cost", "n_hold"]), target.rename(f"{last:%Y-%m-%d}")

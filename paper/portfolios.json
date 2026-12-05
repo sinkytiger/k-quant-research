@@ -19,5 +19,29 @@
     "start": "2026-12-03",
     "status": "paper",
     "added": "2026-12-03"
+  },
+  "alpha_factory_v3_B_ctrl_cap": {
+    "description": "B 비교용 대조군(신호 없음): 유니버스 시총 상위 20% 시총가중, B 와 같은 날·같은 엔진. 진단용, 후보 아님. docs/prereg/2026-12-05_paper_b_controls.md",
+    "type": "signal",
+    "alphas": ["cap"],
+    "top_frac": 0.2,
+    "weighting": "cap",
+    "rebalance_every": 20,
+    "benchmark": "069500",
+    "start": "2026-12-03",
+    "status": "control",
+    "added": "2026-12-05"
+  },
+  "alpha_factory_v3_B_sector": {
+    "description": "B 비교용: B 와 같은 종목 선택, 업종 비중은 유니버스 시총가중 업종 비중에 맞춤(업종 안은 시총가중). 진단용, 후보 아님. docs/prereg/2026-12-05_paper_b_controls.md",
+    "type": "signal",
+    "alphas": ["rank(pe_age) - rank(ts_max(ret, 20))", "rank(pe_age) + rank(ep)", "-ts_corr(close, volume, 20)"],
+    "top_frac": 0.2,
+    "weighting": "cap_sector",
+    "rebalance_every": 20,
+    "benchmark": "069500",
+    "start": "2026-12-03",
+    "status": "control",
+    "added": "2026-12-05"
   }
 }
