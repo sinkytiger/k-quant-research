@@ -33,8 +33,8 @@ def do_update(log) -> dict:
                 log.error("%s: 신호 계산 실패 — %s", name, e)
                 gates[name] = {"status": d.get("status"), "error": str(e)[:300], "pass": False}
                 continue
-            target.sort_values(ascending=False).to_frame("weight").to_csv(
-                out_dir() / f"target_{name}.csv", encoding="utf-8-sig")  # 마지막 신호일 목표 비중 (실주문 없음)
+            target.sort_values(ascending=False).to_frame(target.name or "weight").to_csv(
+                out_dir() / f"target_{name}.csv", encoding="utf-8-sig")  # 마지막 신호일 목표 비중, 열 이름 = 신호일 (실주문 없음)
         else:
             port = paper.nav(d["weights"], d["start"])
         bench = paper.series(d["benchmark"])

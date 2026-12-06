@@ -19,7 +19,7 @@ import _boot  # noqa: F401
 import numpy as np
 import pandas as pd
 
-from src import cli, config, krx_api
+from src import cli, config, krx_api, paper
 from src.data import flows
 from src.universe import krx_daily, marketcap, membership, prices
 
@@ -201,21 +201,54 @@ def market() -> dict:
     return out
 
 
+# docs/prereg/2026-12-05_paper_b_controls.md "보는 것": (a, b, 뜻). b 가 None 이면 a 의 벤치(KODEX200)
+CONTROL_DIFFS = [("alpha_factory_v3_B_ctrl_cap", None, "대형주 집중 구조 몫"),
+                 ("alpha_factory_v3_B", "alpha_factory_v3_B_ctrl_cap", "신호의 종목 선택 몫 (업종 쏠림 포함)"),
+                 ("alpha_factory_v3_B_sector", None, "업종 쏠림을 뺀 종목 선택 몫"),
+                 ("alpha_factory_v3_B", "alpha_factory_v3_B_sector", "업종 쏠림 몫")]
+SEMIS = ("005930", "000660")  # 삼성전자·SK하이닉스: B 쏠림을 보는 두 종목
+
+
+def paper_target(f: Path, names: dict) -> dict | None:
+    """마지막 신호일 목표 비중 요약. 열 이름이 신호일(옛 파일은 'weight' → 신호일 모름)."""
+    if not f.exists():
+        return None
+    t = pd.read_csv(f, index_col=0, dtype=str)
+    w = t.iloc[:, 0].astype(float)
+    w.index = w.index.astype(str).str.zfill(6)
+    return {"signal_date": None if t.columns[0] == "weight" else t.columns[0], "n": int(len(w)),
+            "semis": float(w.reindex(list(SEMIS)).fillna(0.0).sum()),
+            "top": [[c, names.get(c, c), float(v)] for c, v in w.head(5).items()]}
+
+
 def paper_section() -> dict:
     d = config.OUTPUTS / "paper"
     gates = json.loads((d / "gate.json").read_text(encoding="utf-8")) if (d / "gate.json").exists() else {}
     defs = json.loads((config.ROOT / "paper" / "portfolios.json").read_text(encoding="utf-8"))
-    ports = []
+    names = membership.load_names()
+    ports, navs = [], {}
     for name, spec in defs.items():
         f = d / f"nav_{name}.csv"
-        nav = pd.read_csv(f, index_col=0, parse_dates=True) if f.exists() else pd.DataFrame()
+        nav = navs[name] = pd.read_csv(f, index_col=0, parse_dates=True) if f.exists() else pd.DataFrame()
         bench_nav = (1 + nav["bench_ret"]).cumprod() if len(nav) else pd.Series(dtype=float)
         ports.append({"name": name, "description": spec.get("description"), "start": spec.get("start"),
                       "weights": spec.get("weights"), "benchmark": spec.get("benchmark"),
+                      "type": spec.get("type", "weights"), "status": spec.get("status"),
+                      "weighting": spec.get("weighting"), "top_frac": spec.get("top_frac"), "days": int(len(nav)),
+                      "target": paper_target(d / f"target_{name}.csv", names) if spec.get("type") == "signal" else None,
                       "gate": gates.get(name, {}),
                       "nav": series_points(nav["nav"]) if len(nav) else [],
                       "bench": series_points(bench_nav) if len(nav) else []})
-    return {"portfolios": ports}
+    diffs = []
+    for a, b, label in CONTROL_DIFFS:
+        na, nb = navs.get(a, pd.DataFrame()), navs.get(b, pd.DataFrame()) if b else None
+        if not len(na) or (b and not len(nb)):
+            continue
+        g = paper.gate(na, nb["ret"] if b else na["bench_ret"])
+        diffs.append({"a": a, "b": b or "KODEX200", "label": label, "days": int(len(na)),
+                      "cum_diff": g["cum_return"] - g["bench_cum_return"], "months": g["months_complete"],
+                      "t": g["monthly_excess_t"]})
+    return {"portfolios": ports, "diffs": diffs}
 
 
 DOC_URL = "https://github.com/sinkytiger/k-quant-research/blob/main/docs/prereg/"
