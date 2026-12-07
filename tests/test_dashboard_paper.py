@@ -38,8 +38,10 @@ def test_paper_section_targets_and_control_diffs(tmp_path, monkeypatch):
     monkeypatch.setattr(b.config, "ROOT", tmp_path)
     monkeypatch.setattr(b.config, "OUTPUTS", tmp_path / "outputs")
     monkeypatch.setattr(b.membership, "load_names", lambda: {"005930": "삼성전자"})
+    monkeypatch.setattr(b.config, "AI_FIRM_JSON", tmp_path / "none.json")  # 이 PC 의 실제 AI 장부를 읽지 않게
 
     s = b.paper_section()
+    assert s["ai"]["status"] == "missing"
     p = {x["name"]: x for x in s["portfolios"]}
     assert p["core"]["type"] == "weights" and p["core"]["target"] is None and p["core"]["days"] == 0
     t = p["alpha_factory_v3_B"]["target"]
@@ -55,3 +57,33 @@ def test_paper_section_targets_and_control_diffs(tmp_path, monkeypatch):
                                ("alpha_factory_v3_B", "alpha_factory_v3_B_ctrl_cap"): cum["alpha_factory_v3_B"] - cum["alpha_factory_v3_B_ctrl_cap"],
                                ("alpha_factory_v3_B_sector", "KODEX200"): cum["alpha_factory_v3_B_sector"] - k,
                                ("alpha_factory_v3_B", "alpha_factory_v3_B_sector"): cum["alpha_factory_v3_B"] - cum["alpha_factory_v3_B_sector"]})
+
+
+def test_ai_compare_aligns_on_ai_start_and_stops_at_common_end(tmp_path):
+    navs = {"alpha_factory_v3_B": _nav([-0.001, 0.02, 0.01], [0.0, 0.01, -0.02]),
+            "alpha_factory_v3_B_ctrl_cap": _nav([-0.001, 0.01, 0.03], [0.0, 0.01, -0.02])}
+    tgt = tmp_path / "target_B.csv"
+    pd.Series({"005930": 0.5, "000660": 0.3, "068270": 0.2}).to_frame("2026-12-03").to_csv(tgt)
+    assert b.ai_compare(navs, tgt, tmp_path / "none.json")["status"] == "missing"
+
+    firm = {"start": "2026-12-07", "capital": 1e8, "asof": "2026-12-09", "days": 2, "min_days": 60,
+            "series": [{"date": "2026-12-07", "nav": 99_935_000, "bench": 1.0},
+                       {"date": "2026-12-08", "nav": 101_000_000, "bench": 1.01},
+                       {"date": "2026-12-09", "nav": 102_000_000, "bench": 1.02}],  # K-quant 에 아직 없는 날 → 비교에서 빠진다
+            "holdings": [{"code": "005930", "weight": 40.0}, {"code": "035420", "weight": 10.0}]}
+    f = tmp_path / "firm.json"
+    f.write_text(json.dumps(firm), encoding="utf-8")
+    a = b.ai_compare(navs, tgt, f)
+    assert a["status"] == "ok" and a["end"] == "2026-12-08"
+    cum = {r["key"]: r["cum"] for r in a["rows"]}
+    assert cum == pytest.approx({"ai": 0.01, "ai_bench": 0.01, "alpha_factory_v3_B": 0.01,
+                                 "alpha_factory_v3_B_ctrl_cap": 0.03, "kodex": -0.02})  # 시작일(12-07) 종가 = 0
+    assert {r["key"]: r["days"] for r in a["rows"]}["ai"] == 1
+    assert a["overlap"] == pytest.approx(0.40)  # min(40%, 50%)
+
+    f.write_text(json.dumps({**firm, "start": "2026-12-09"}), encoding="utf-8")
+    assert b.ai_compare(navs, tgt, f)["status"] == "behind"
+    f.write_text(json.dumps({**firm, "series": []}), encoding="utf-8")
+    assert b.ai_compare(navs, tgt, f)["status"] == "not_started"
+    f.write_text("{", encoding="utf-8")
+    assert b.ai_compare(navs, tgt, f)["status"] == "error"

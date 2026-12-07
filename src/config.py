@@ -33,6 +33,9 @@ load_env()
 DATA = Path(os.environ.get("KQ_DATA_DIR") or ROOT / "data")
 LOGS = ROOT / "logs"
 OUTPUTS = ROOT / "outputs"
+# AI 증권사(ecc-kr-stock-flow 모의 운용) 장부 요약. 대시보드가 읽기만 한다 (docs/prereg/2026-12-08_kquant_vs_ai_firm.md)
+AI_FIRM_JSON = Path(os.environ.get("KQ_AI_FIRM_JSON")
+                    or Path.home() / "OneDrive" / "바탕 화면" / "ecc-kr-stock-flow" / "out" / "firm" / "firm.json")
 
 UNIVERSE_DIR = DATA / "universe"
 MEMBERSHIP_DIR = UNIVERSE_DIR / "membership"

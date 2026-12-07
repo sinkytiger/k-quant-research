@@ -209,14 +209,22 @@ CONTROL_DIFFS = [("alpha_factory_v3_B_ctrl_cap", None, "대형주 집중 구조 
 SEMIS = ("005930", "000660")  # 삼성전자·SK하이닉스: B 쏠림을 보는 두 종목
 
 
-def paper_target(f: Path, names: dict) -> dict | None:
-    """마지막 신호일 목표 비중 요약. 열 이름이 신호일(옛 파일은 'weight' → 신호일 모름)."""
+def paper_target_weights(f: Path) -> pd.Series:
+    """목표 비중 파일 → 코드별 비중 (이름 = 열 이름 = 신호일). 파일이 없으면 빈 Series."""
     if not f.exists():
-        return None
+        return pd.Series(dtype=float)
     t = pd.read_csv(f, index_col=0, dtype=str)
     w = t.iloc[:, 0].astype(float)
     w.index = w.index.astype(str).str.zfill(6)
-    return {"signal_date": None if t.columns[0] == "weight" else t.columns[0], "n": int(len(w)),
+    return w.rename(t.columns[0])
+
+
+def paper_target(f: Path, names: dict) -> dict | None:
+    """마지막 신호일 목표 비중 요약. 열 이름이 신호일(옛 파일은 'weight' → 신호일 모름)."""
+    w = paper_target_weights(f)
+    if not f.exists():
+        return None
+    return {"signal_date": None if w.name == "weight" else w.name, "n": int(len(w)),
             "semis": float(w.reindex(list(SEMIS)).fillna(0.0).sum()),
             "top": [[c, names.get(c, c), float(v)] for c, v in w.head(5).items()]}
 
@@ -248,7 +256,49 @@ def paper_section() -> dict:
         diffs.append({"a": a, "b": b or "KODEX200", "label": label, "days": int(len(na)),
                       "cum_diff": g["cum_return"] - g["bench_cum_return"], "months": g["months_complete"],
                       "t": g["monthly_excess_t"]})
-    return {"portfolios": ports, "diffs": diffs}
+    return {"portfolios": ports, "diffs": diffs, "ai": ai_compare(navs, d / "target_alpha_factory_v3_B.csv")}
+
+
+AI_LINES = ("alpha_factory_v3_B", "alpha_factory_v3_B_ctrl_cap", "alpha_factory_v3_B_sector")
+
+
+def ai_compare(navs: dict, b_target: Path, f: Path | None = None) -> dict:
+    """AI 증권사 장부 요약(ecc out/firm/firm.json)을 읽기만 해 K-quant 페이퍼와 같은 시작점(AI 시작일 종가 = 0)에 맞춘다.
+    docs/prereg/2026-12-08_kquant_vs_ai_firm.md. 못 읽으면 이유만 돌려준다 (0으로 채우지 않는다)."""
+    f = f or config.AI_FIRM_JSON
+    if not f.exists():
+        return {"status": "missing", "why": f"AI 증권사 장부 요약이 아직 없음 ({f.name}, 첫 운용 뒤 생김)"}
+    try:
+        j = json.loads(f.read_text(encoding="utf-8"))
+        start, cap = pd.Timestamp(j["start"]), float(j["capital"])
+        s = pd.DataFrame(j.get("series") or [], columns=["date", "nav", "bench"])
+        s = s.assign(date=pd.to_datetime(s["date"])).set_index("date").astype(float)
+    except Exception as e:  # noqa: BLE001 — ecc 쪽 형식이 바뀌어도 대시보드는 만든다
+        return {"status": "error", "why": f"AI 증권사 장부 요약을 읽지 못함: {type(e).__name__}: {e}"}
+    out = {"start": f"{start:%Y-%m-%d}", "asof": j.get("asof"), "ai_days": j.get("days"), "min_days": j.get("min_days"),
+           "n_hold": len(j.get("holdings") or [])}
+    if s.empty:
+        return {**out, "status": "not_started", "why": "AI 증권사 장부에 아직 날짜가 없음"}
+    lines = {"ai": s["nav"] / cap, "ai_bench": s["bench"]}
+    for k in AI_LINES:
+        n = navs.get(k, pd.DataFrame())
+        if len(n) and start in n.index:
+            lines[k] = n["nav"].loc[start:] / n["nav"].loc[start]
+            if k == AI_LINES[0]:
+                r = n["bench_ret"].loc[start:].copy()
+                r.iloc[0] = 0.0  # 시작일 종가 = 기준
+                lines["kodex"] = (1 + r).cumprod()
+    if AI_LINES[0] not in lines:
+        return {**out, "status": "behind", "why": f"K-quant B 기록에 AI 시작일({out['start']}) 값이 아직 없음"}
+    end = min(v.dropna().index.max() for v in lines.values())
+    lines = {k: v.loc[:end] for k, v in lines.items()}
+    rows = [{"key": k, "cum": float(v.dropna().iloc[-1] - 1), "mdd": float((v / v.cummax() - 1).min()),
+             "days": int(len(v.dropna()) - 1)} for k, v in lines.items()]
+    hold = {h["code"]: float(h["weight"]) / 100 for h in j.get("holdings") or []}
+    tgt = paper_target_weights(b_target)
+    return {**out, "status": "ok", "end": f"{end:%Y-%m-%d}", "rows": rows,
+            "lines": {k: series_points(v - 1) for k, v in lines.items()},
+            "overlap": float(sum(min(w, tgt[c]) for c, w in hold.items() if c in tgt)) if len(tgt) and hold else None}
 
 
 DOC_URL = "https://github.com/sinkytiger/k-quant-research/blob/main/docs/prereg/"
