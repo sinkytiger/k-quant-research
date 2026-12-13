@@ -80,13 +80,20 @@ _NOT = {
     "capex_ppe": re.compile(r"투자자산|회원권|사용권|보증금|선급|처분|미지급|미수|환입|환급"),
     "capex_int": re.compile(r"회원권|보증금|선급|처분|미지급|미수|환입|환급"),
 }
+# ID 로 찾은 줄도 이름에 이 말이 있어야 넣는다. 에프에스티 2016~2020 은 '영업으로창출된현금흐름' 줄에
+# 영업활동 배당금 지급 ID 를 붙여 배당이 12억 → 196억원으로 잡혔다.
+_NEED = {
+    "div_paid": re.compile(r"배당"),
+    "capex_ppe": re.compile(r"취득|증가|구입|매입|투자|지출|유출"),
+    "capex_int": re.compile(r"취득|증가|구입|매입|투자|지출|유출|개발"),
+}
 # 합계 이름: 이 이름의 줄이 나머지 줄의 합과 같을 때만 머리 줄로 본다
 _HEAD = re.compile(r"(유형자산|무형자산|유[ㆍ·]무형자산|유형자산및투자부동산|투자부동산및유형자산)의?(취득|증가)(으로인한현금유출)?(액)?"
                    r"|(현금)?배당금?의?(지급|지급액)(\((영업|재무)\))?")
 # ID 가 다른 항목을 말하면 이름이 비슷해도 넣지 않는다
 _NOT_ID = re.compile(r"Noncontrolling|HybridBond|DividendsReceived")
 SUM_ITEMS = {"capex_ppe", "capex_int", "div_paid"}
-RULES = "2026-12-13"  # 읽는 규칙을 바꾸면 날짜를 바꾼다. collect_cf.py --refetch 가 이 날짜로 다 받은 보고서를 건너뛴다
+RULES = "2026-12-14"  # 읽는 규칙을 바꾸면 날짜를 바꾼다. collect_cf.py --refetch 가 이 날짜로 다 받은 보고서를 건너뛴다
 OUTFLOW = {"capex_ppe", "capex_int", "div_paid", "buyback"}
 OWN_IDS = {"ifrs-full_ProfitLossAttributableToOwnersOfParent": "ni_own", "ifrs-full_EquityAttributableToOwnersOfParent": "eq_own"}
 COLS = ["corp_code", "stock_code", "rcept_no", "fs", "item", "value"]
@@ -119,7 +126,9 @@ def classify(account_id, account_nm) -> str | None:
     if item == "capex_ppe" and "무형" in nm and not re.search(r"유[ㆍ·]?무형", nm):
         item = "capex_int"  # 건설중인무형자산의 취득을 건설중인자산 ID 로 적은 회사
     if item:
-        return None if item in _NOT and _NOT[item].search(nm) else item
+        if item in _NOT and _NOT[item].search(nm):
+            return None
+        return None if item in _NEED and not _NEED[item].search(nm) else item
     return next((k for rx, k in ITEMS_BY_NAME if rx.fullmatch(nm)), None)
 
 

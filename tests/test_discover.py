@@ -183,3 +183,5 @@ def test_classify_prefix_is_narrow_and_id_lines_keep_ordinary_words():
     assert dart_cf.classify("dart_PurchaseOfStructure", "단기보증금의 증가") is None
     assert dart_cf.classify("dart_PurchaseOfIntangibleAssetsUnderDevelopment", "선급금고정자산의 증가") is None
     assert dart_cf.classify("ifrs-full_DividendsPaidClassifiedAsOperatingActivities", "배당금의 수취") is None
+    assert dart_cf.classify("ifrs_DividendsPaidClassifiedAsOperatingActivities", "영업으로창출된현금흐름") is None  # 에프에스티 2018
+    assert dart_cf.classify("ifrs_DividendsPaidClassifiedAsFinancingActivities", "배당금지급") == "div_paid"
