@@ -81,7 +81,7 @@ def _get(path: str, params: dict, binary: bool = False, retries: int = 3):
             raise DartFinError(f"DART 점검 중: {j.get('message')}")
         err = DartFinError(f"DART {st}: {j.get('message')}")
         time.sleep(2.0 * (attempt + 1))
-    raise DartFinError(str(err))
+    raise DartFinError(str(err).replace(key, "***"))  # 연결 오류 메시지의 URL 에 키가 들어 있다
 
 
 def parse_corpcode(xml: str) -> pd.DataFrame:

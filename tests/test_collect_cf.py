@@ -31,6 +31,28 @@ def test_refresh_keeps_old_values_when_dart_returns_nothing(tmp_data, monkeypatc
     assert d.loc[d["corp_code"] == "B", "value"].tolist() == [20]  # 빈 응답이라 옛 값을 남김
 
 
+def test_keep_old_counts_empty_answers_apart_from_companies_not_asked():
+    prev = pd.concat([_rows("A", [("ocf", 1)]), _rows("B", [("ocf", 2)]), _rows("C", [("ocf", 3)])], ignore_index=True)
+    new = pd.concat([_rows("A", [("ocf", 5)]), _none("B")], ignore_index=True)  # C 는 지금 지수 밖이라 묻지 않음
+    out, empty, outside = collect_cf.keep_old_when_none(new, prev, {"A", "B"})
+    assert (empty, outside) == (1, 1)
+    assert sorted(out.loc[out["item"] != "_none", "corp_code"]) == ["A", "B", "C"]
+
+
+def test_dart_error_message_hides_the_key(monkeypatch):
+    import pytest
+    import requests
+    monkeypatch.setenv("DART_API_KEY", "abc123secret")
+    monkeypatch.setattr(collect_cf.f.time, "sleep", lambda s: None)
+
+    def down(url, params, timeout):
+        raise requests.ConnectionError(f"Max retries exceeded with url: /api/x.json?crtfc_key={params['crtfc_key']}&corp_code=1")
+    monkeypatch.setattr(collect_cf.f.requests, "get", down)
+    with pytest.raises(collect_cf.f.DartFinError) as e:
+        collect_cf.f._get("x.json", {"corp_code": "1"})
+    assert "abc123secret" not in str(e.value) and "***" in str(e.value)
+
+
 def test_refresh_error_leaves_old_file(tmp_data, monkeypatch):
     cf.save(2025, "11011", _rows("A", [("ocf", 10)]))
 

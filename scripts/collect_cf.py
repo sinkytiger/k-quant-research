@@ -10,6 +10,7 @@
 보고서 파일마다 빠진 회사만 받아 합치므로 끊겨도 다시 돌리면 이어서 받는다.
 다시 받는 보고서(--update 의 최근 3개, --refetch 의 전부)는 끝까지 받은 뒤에만 파일을 바꾼다. 중간에 끊기면 옛 파일을 그대로 둔다.
 다시 받았더니 자료가 없다고(_none) 나온 회사는 옛 값이 있으면 옛 값을 남기고 그 수를 로그에 적는다.
+지금 지수에서 빠져 다시 받지 않은 옛 편입 회사의 줄도 그대로 남긴다(발굴 탭은 지금 편입 회사만 쓴다).
 """
 from __future__ import annotations
 
@@ -53,18 +54,20 @@ def slots(today: pd.Timestamp) -> list[tuple[int, str]]:
     return out
 
 
-def keep_old_when_none(new: pd.DataFrame, prev: pd.DataFrame) -> tuple[pd.DataFrame, int]:
-    """다시 받은 표에서 '_none' 만 남은 회사가 옛 표에 값이 있으면 옛 줄로 바꾼다 (일시적인 빈 응답으로 값을 잃지 않게)."""
-    if prev.empty or new.empty:
-        return new, 0
-    has_new = set(new.loc[new["item"] != "_none", "corp_code"].astype(str))
+def keep_old_when_none(new: pd.DataFrame, prev: pd.DataFrame, asked: set[str]) -> tuple[pd.DataFrame, int, int]:
+    """새 표에 값이 없는데 옛 표에 값이 있는 회사는 옛 줄을 남긴다.
+    → (표, 다시 물었는데 빈 응답이라 옛 값을 남긴 회사 수, 이번에 묻지 않은(지금 지수 밖) 회사 수)"""
+    if prev is None or prev.empty:
+        return new, 0, 0
+    has_new = set(new.loc[new["item"] != "_none", "corp_code"].astype(str)) if len(new) else set()
     has_old = set(prev.loc[prev["item"] != "_none", "corp_code"].astype(str))
     lost = has_old - has_new
     if not lost:
-        return new, 0
-    keep = new[~new["corp_code"].astype(str).isin(lost)]
+        return new, 0, 0
+    keep = new[~new["corp_code"].astype(str).isin(lost)] if len(new) else new
     back = prev[prev["corp_code"].astype(str).isin(lost) & (prev["item"] != "_none")]
-    return pd.concat([keep, back], ignore_index=True), len(lost)
+    parts = [x for x in (keep, back) if len(x)]
+    return pd.concat(parts, ignore_index=True), len(lost & asked), len(lost - asked)
 
 
 def fill(log, y: int, r: str, tg: list[tuple[str, str]], refresh: bool) -> int:
@@ -92,9 +95,11 @@ def fill(log, y: int, r: str, tg: list[tuple[str, str]], refresh: bool) -> int:
         return 2
     df = pd.concat(parts, ignore_index=True)
     if refresh:
-        df, kept = keep_old_when_none(df, prev)
-        if kept:
-            log.warning("%d %s: 다시 받았더니 자료가 없다는 회사 %d개는 옛 값을 남김", y, r, kept)
+        df, empty, outside = keep_old_when_none(df, prev, {str(c) for c, _ in todo})
+        if empty:
+            log.warning("%d %s: 다시 받았더니 자료가 없다는 회사 %d개는 옛 값을 남김", y, r, empty)
+        if outside:
+            log.info("%d %s: 지금 지수 밖이라 다시 받지 않은 회사 %d개는 옛 줄을 그대로 둠", y, r, outside)
     cf.save(y, r, df)
     none = int((df["item"] == "_none").sum())
     log.info("%d %s: %d개 회사 받음 (현금흐름 없음 %d)", y, r, n, none)
