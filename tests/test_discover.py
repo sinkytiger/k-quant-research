@@ -98,3 +98,88 @@ def test_is_financial_keeps_holding_companies_out():
     assert d.is_financial("금융", "KB금융") and d.is_financial("금융", "신한지주") and d.is_financial("금융", "카카오뱅크")
     assert d.is_financial("보험", "삼성화재") and d.is_financial("증권", "키움증권")
     assert not d.is_financial("금융", "LG") and not d.is_financial("금융", "에코프로") and not d.is_financial("금융", "오리온홀딩스")
+
+
+def _cfl(acc, nm, amt):
+    return {"sj_div": "CF", "account_id": acc, "account_nm": nm, "thstrm_amount": amt, "rcept_no": "r"}
+
+
+def test_parse_dividends_classified_as_operating_and_skips_minority_dividends():
+    # DB하이텍(2023~2025): 배당을 영업활동에 '배당금지급(영업)'으로 적었다. 예전에는 못 읽어 0 이 됐다.
+    items = [_cfl("ifrs-full_CashFlowsFromUsedInOperatingActivities", "영업활동현금흐름", "300"),
+             _cfl("ifrs-full_DividendsReceivedClassifiedAsOperatingActivities", "배당금수취(영업)", "9"),
+             _cfl("ifrs-full_DividendsPaidClassifiedAsOperatingActivities", "배당금지급(영업)", "-56")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["div_paid"] == 56
+    # 종속기업·비지배지분·신종자본증권 배당은 표준 '배당금 지급' ID 로 적혀 있어도 넣지 않는다
+    items = [_cfl("ifrs-full_DividendsPaidClassifiedAsFinancingActivities", "종속기업의 배당금지급", "-4"),
+             _cfl("ifrs-full_DividendsPaidToNoncontrollingInterestsClassifiedAsFinancingActivities", "배당금의 지급", "-2"),
+             _cfl("dart_DividendsPaidToHybridBond", "신종자본증권의 배당", "-3"),
+             _cfl("ifrs-full_DividendsPaidClassifiedAsFinancingActivities", "배당금의 지급", "-10"),
+             _cfl("-표준계정코드 미사용-", "중간배당금의 지급", "-5")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["div_paid"] == 15  # 결산 10 + 중간 5
+    items = [_cfl("ifrs-full_DividendsPaidToNoncontrollingInterestsClassifiedAsFinancingActivities", "비지배지분에 지급된 배당금", "7"),
+             _cfl("ifrs-full_DividendsRecognisedAsDistributionsToOwnersOfParent", "지배기업의 소유주지분에 대한 배당금", "976")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["div_paid"] == 976
+
+
+def test_parse_sums_split_ppe_lines_and_sibling_construction():
+    # 한라캐스트 2025: '유형자산의 취득' 없이 토지·건물·금형 등으로 나눠 적었다. 예전에는 0 이었다.
+    items = [_cfl("dart_PurchaseOfLand", "토지의 취득", "-100"), _cfl("dart_PurchaseOfBuildings", "건물의 취득", "-20"),
+             _cfl("-표준계정코드 미사용-", "금형의 취득", "-7"), _cfl("dart_PurchaseOfConstructionInProgress", "건설중인자산의 취득", "-30"),
+             _cfl("dart_PurchaseOfOtherIntangibleAssets", "회원권의 취득", "-5"),  # 회원권은 넣지 않는다
+             _cfl("dart_PurchaseOfComputerSoftware", "소프트웨어의 취득", "-1"),
+             _cfl("dart_PurchaseOfFinanceLeaseAssets", "사용권자산의 취득", "-9")]  # ID 가 없는 항목은 그대로 빠진다
+    out = dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]
+    assert out["capex_ppe"] == 157 and out["capex_int"] == 1
+    # '유형자산의 취득' 옆에 '건설중인유형자산의 취득'을 따로 적은 회사: 둘 다 더한다
+    items = [_cfl("ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities", "유형자산의 취득", "44.9"),
+             _cfl("-표준계정코드 미사용-", "건설중인유형자산의 취득", "0.5"),
+             _cfl("-표준계정코드 미사용-", "유형자산취득관련 미지급금의 상환", "3")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["capex_ppe"] == 45.4
+
+
+def test_parse_ppe_header_line_is_not_double_counted_and_id_name_mismatch():
+    items = [_cfl("-표준계정코드 미사용-", "유형자산의 취득", "-90"), _cfl("dart_PurchaseOfLand", "토지의 취득", "-60"),
+             _cfl("dart_PurchaseOfMachinery", "기계장치의 취득", "-30")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["capex_ppe"] == 90  # 머리 줄 = 하위 줄 합
+    items = [_cfl("dart_PurchaseOfConstructionInProgress", "건설중인무형자산의 취득", "-8"),  # 유형 ID 에 무형 이름
+             _cfl("dart_PurchaseOfOtherPropertyPlantAndEquipment", "기타투자자산의 취득", "-50"),  # 유형 ID 에 투자자산
+             _cfl("ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities", "12. 유형자산의 취득", "-12")]
+    out = dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]
+    assert out["capex_int"] == 8 and out["capex_ppe"] == 12
+
+
+def test_classify_strips_numbering_and_keeps_old_ocf_names():
+    assert dart_cf.classify("-표준계정코드 미사용-", "마. 유형자산의 취득") == "capex_ppe"
+    assert dart_cf.classify("-표준계정코드 미사용-", "(5)무형자산의 취득") == "capex_int"
+    assert dart_cf.classify("-표준계정코드 미사용-", "3)배당금의 지급") == "div_paid"
+    assert dart_cf.classify("-표준계정코드 미사용-", "Ⅰ. 영업활동으로 인한 현금흐름") == "ocf"
+    assert dart_cf.classify("-표준계정코드 미사용-", "배당금수익") is None
+    assert dart_cf.classify("-표준계정코드 미사용-", "유형자산의 처분") is None
+
+
+def test_parse_header_rule_only_for_total_names_and_abs_per_line():
+    # 실제 공시(2019 사업보고서): 기계장치 502,783,887 이 나머지 다섯 줄 합 504,117,874 와 0.27% 차이. 머리 줄이 아니다
+    items = [_cfl("dart_PurchaseOfBuildings", "건물의 취득", "0"), _cfl("dart_PurchaseOfMachinery", "기계장치의 취득", "502783887"),
+             _cfl("dart_PurchaseOfVehicles", "차량운반구의 취득", "118725900"), _cfl("-표준계정코드 미사용-", "시설장치의 취득", "87382000"),
+             _cfl("dart_PurchaseOfOfficeEquipment", "사무용비품의 취득", "112545060"),
+             _cfl("dart_PurchaseOfConstructionInProgress", "건설중인자산의 취득", "185464914")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["capex_ppe"] == 1006901761
+    # 같은 표에서 부호가 섞여도 줄마다 취득이라 절댓값으로 더한다 (실제 공시 2016: 건설중인자산 +, 시설장치·공기구비품 -)
+    items = [_cfl("dart_PurchaseOfConstructionInProgress", "건설중인자산의 취득", "1390"),
+             _cfl("-표준계정코드 미사용-", "시설장치의취득", "-1.5"), _cfl("-표준계정코드 미사용-", "공기구비품의취득", "-11.5")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["capex_ppe"] == 1403
+    # 합계 이름 줄과 하위 줄이 하나뿐이고 값이 같으면 두 번 세지 않는다
+    items = [_cfl("-표준계정코드 미사용-", "유형자산의 취득", "-100"), _cfl("dart_PurchaseOfConstructionInProgress", "건설중인자산의 취득", "-100")]
+    assert dart_cf.parse(items, "1", "1", "CFS").set_index("item")["value"]["capex_ppe"] == 100
+
+
+def test_classify_prefix_is_narrow_and_id_lines_keep_ordinary_words():
+    assert dart_cf.classify("-표준계정코드 미사용-", "주.유형자산의 취득") is None  # '주.'는 번호가 아니다
+    assert dart_cf.classify("ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+                            "유형자산의 취득(리스 제외)") == "capex_ppe"  # ID 가 맞으면 이름의 '리스'로 버리지 않는다
+    assert dart_cf.classify("dart_PurchaseOfOtherIntangibleAssets", "회원권의 취득") is None
+    # 실제 공시에서 ID 를 잘못 붙인 줄
+    assert dart_cf.classify("dart_PurchaseOfStructure", "단기보증금의 증가") is None
+    assert dart_cf.classify("dart_PurchaseOfIntangibleAssetsUnderDevelopment", "선급금고정자산의 증가") is None
+    assert dart_cf.classify("ifrs-full_DividendsPaidClassifiedAsOperatingActivities", "배당금의 수취") is None
