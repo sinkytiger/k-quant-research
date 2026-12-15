@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 
@@ -57,10 +58,40 @@ def check_all(log: logging.Logger) -> bool:
 
     KRX Open API 가 막히면 생존편향 없는 스냅샷을 못 쌓는다. 수집 전에 통과해야 한다.
     """
-    a = krx_api_check(log)
+    from src.universe import price_source
+
+    src = price_source.official()
+    a = krx_api_check(log) if src == "krx" else dgk_check(log)
+    if src == "krx" and os.environ.get("DATA_GO_KR_KEY"):
+        dgk_check(log)  # 병행 기간: 다음 출처도 보여만 준다 (종합 판정에는 넣지 않는다)
     b = kis_check(log)
-    log.info("종합: KRX Open API %s / KIS %s", *("OK" if x else "FAIL" for x in (a, b)))
+    log.info("종합: 시세(%s) %s / KIS %s", src, *("OK" if x else "FAIL" for x in (a, b)))
     return a and b
+
+
+def dgk_check(log: logging.Logger) -> bool:
+    """공공데이터포털 주식·지수·ETF 시세 (KRX Open API 다음 출처)."""
+    from src import data_go_kr
+
+    ok = True
+    try:
+        for kind in ("stock", "index", "etf"):  # 셋이 따로 올라올 수 있어 각각 최근 거래일을 찾는다
+            day, rows = pd.Timestamp.today().normalize(), []
+            for _ in range(10):
+                day -= pd.tseries.offsets.BDay(1)
+                rows = data_go_kr.fetch(kind, f"{day:%Y%m%d}")
+                if rows:
+                    break
+            log.info("[%s] 공공데이터포털 %s %s: %d줄", "OK" if rows else "FAIL", kind, f"{day:%Y-%m-%d}", len(rows))
+            ok &= bool(rows)
+        old = data_go_kr.fetch("stock", "20200102")
+        has = any(r.get("srtnCd") == DELISTED_PROBE[0] for r in old)
+        log.info("[%s] 2020-01-02 자료에 상폐 종목 %s 포함: %s", "OK" if has else "FAIL", DELISTED_PROBE[0], has)
+        ok &= has
+    except Exception as e:  # noqa: BLE001
+        log.error("[FAIL] 공공데이터포털: %s", e)
+        ok = False
+    return ok
 
 
 def krx_api_check(log: logging.Logger) -> bool:

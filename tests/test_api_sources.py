@@ -66,6 +66,7 @@ def test_build_prices_marketcap_and_names(tmp_data):
 @pytest.fixture
 def krx_env(tmp_data, monkeypatch):
     monkeypatch.setenv("KRX_API_KEY", "test-key")
+    monkeypatch.setenv("KQ_PRICE_SOURCE", "krx")  # 2027-01-22 뒤에도 이 테스트들은 KRX 경로를 본다
     monkeypatch.setattr(krx_api, "MIN_INTERVAL", 0)
     return tmp_data
 

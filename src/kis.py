@@ -52,8 +52,20 @@ def _post(url: str, body: dict) -> dict:
     return r.json()
 
 
+_local = threading.local()
+
+
+def _session() -> requests.Session:
+    """스레드마다 연결 하나를 다시 쓴다. 호출마다 새로 연결하면 TLS 연결에 1초 넘게 걸리고,
+    여러 건을 이어 부르면 연결 단계에서 응답이 끊겨 멈출 수 있다 (2026-12-15 확인: 재사용 시 0.02초)."""
+    s = getattr(_local, "session", None)
+    if s is None:
+        s = _local.session = requests.Session()
+    return s
+
+
 def _get(url: str, headers: dict, params: dict) -> tuple[dict, dict]:
-    r = requests.get(url, headers=headers, params=params, timeout=30)
+    r = _session().get(url, headers=headers, params=params, timeout=(10, 30))
     return r.json(), dict(r.headers)
 
 

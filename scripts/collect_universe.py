@@ -1,11 +1,14 @@
-"""유니버스 수집: KRX Open API 일별 스냅샷 → 종목별 수정주가·시가총액·벤치마크·시점별 유니버스.
+"""유니버스 수집: 일별 스냅샷 → 종목별 수정주가·시가총액·벤치마크·시점별 유니버스.
 
-공식 API(KRX Open API)만 쓴다. 로그인 스크래핑(pykrx)은 쓰지 않는다.
+공식 API 만 쓴다. 로그인 스크래핑(pykrx)은 쓰지 않는다.
+확정 값 출처: KRX Open API (2027-01-29 종료) → 공공데이터포털 (src/universe/price_source.py, KQ_PRICE_SOURCE).
+공공데이터포털일 때는 아직 안 올라온 전 거래일을 한국투자증권 값으로 임시로 채우고, 확정 값이 오면 바꿔 끼운다.
 
   python scripts/collect_universe.py --check
   python scripts/collect_universe.py --backfill --period 11y     # 재실행 안전, 하루 한도 넘으면 다음날 이어서
   python scripts/collect_universe.py --membership --start 2016-01-01   # 시총 상위 200 월초 스냅샷 (API 호출 없음)
   python scripts/collect_universe.py --status
+  python scripts/collect_universe.py --source-check 5 [--source-check-kis]   # 저장 파일을 공공데이터포털(·한국투자증권)과 대조
 일일 증분: --update   코스닥까지: --markets stk ksq
 
 스냅샷에는 그날 상장된 전 종목이 들어 있어 상폐·합병 종목 시세가 자동으로 포함된다.
@@ -19,8 +22,8 @@ import sys
 import _boot  # noqa: F401
 import pandas as pd
 
-from src import cli, config, krx_api
-from src.universe import krx_daily, marketcap, membership, prices
+from src import cli, config, kis, krx_api
+from src.universe import krx_daily, marketcap, membership, prices, price_source, provisional
 
 
 def do_membership(log, start: str, end: str | None) -> int:
@@ -38,6 +41,7 @@ def collect_snapshots(log, datasets: list[str], start, end) -> int:
     """평일마다 datasets 스냅샷. 이미 있는 날·휴장일은 건너뛴다. 한도에 걸리면 멈추고 2 반환."""
     # 휴장일 달력(stk)을 먼저 채워야 다른 데이터셋이 휴장일을 호출하지 않는다
     datasets = sorted(datasets, key=lambda d: d != krx_daily.CALENDAR_DS)
+    failed = 0
     for ds in datasets:
         days = krx_daily.candidate_days(start, end)
         if ds != krx_daily.CALENDAR_DS:  # 거래일로 확인된 날만
@@ -56,11 +60,15 @@ def collect_snapshots(log, datasets: list[str], start, end) -> int:
                 return 2
             except krx_api.KrxApiError as e:
                 log.error("%s", e)
-                if "401" in str(e):
+                if "401" in str(e) or getattr(e, "fatal", False):
                     return 1
+                failed += 1
                 continue
             if i % 100 == 0 or i == len(todo):
                 log.info("[%s] %d/%d %s  %s", ds, i, len(todo), f"{d:%Y-%m-%d}", stats)
+    if failed:
+        log.error("받지 못한 날 %d건 (위 오류). 다음 실행에서 다시 받는다", failed)
+        return 1
     return 0
 
 
@@ -93,22 +101,61 @@ def rebuild(log, markets: list[str] | None = None) -> None:
     log.info("벤치마크: %s", b)
 
 
+def provisional_step(log, step: str) -> int:
+    """임시 값 바꿔 끼우기(refresh)·채우기(fill). 실패하면 로그에 남기고 나머지 수집은 계속한다."""
+    try:
+        if step == "refresh":
+            s = provisional.refresh(log)
+            if any(s.values()):
+                log.info("임시 값: 확정으로 바꿈 %d, 아직 확정 없음 %d (%d일 넘은 것 %d), 덜 와서 안 바꿈 %d",
+                         s["replaced"], s["waiting"], provisional.STALE_DAYS, s["stale"], s["refused"])
+            if s["stale"] or s["refused"]:
+                return 1
+        else:
+            done = provisional.fill(log)
+            if done:
+                log.info("한국투자증권 임시 값으로 채운 날: %s (확정 값이 오면 바꿔 끼운다)", " ".join(done))
+    except krx_api.QuotaExceeded as e:
+        log.warning("%s", e)
+        return 2
+    except (krx_api.KrxApiError, kis.KisError) as e:
+        log.error("임시 값 %s 실패: %s", step, e)
+        return 1
+    return 0
+
+
+def last_official_day() -> pd.Timestamp | None:
+    marks = krx_daily.provisional_days().get(krx_daily.CALENDAR_DS, [])
+    days = [d for d in krx_daily.saved_days(krx_daily.CALENDAR_DS) if f"{d:%Y%m%d}" not in marks]
+    return days[-1] if days else None
+
+
 def do_backfill(log, period: str, markets: list[str]) -> int:
     start = cli.parse_period(period)
     end = pd.Timestamp.today().normalize()
-    rc = collect_snapshots(log, markets + ["idx_kospi", "idx_kosdaq", "etf"], start, end)
+    rc = provisional_step(log, "refresh")
+    rc |= collect_snapshots(log, markets + ["idx_kospi", "idx_kosdaq", "etf"], start, end)
+    rc |= provisional_step(log, "fill") if not rc & 2 else 0
     rebuild(log, markets)
     do_membership(log, "2016-01-01", None)
-    if rc == 2:
+    if rc & 2:
         log.info("KRX API 하루 한도 보호로 멈췄다. 내일 같은 명령을 다시 실행하면 이어서 받는다.")
     return rc
 
 
+LOOKBACK_DAYS = 30
+
+
 def do_update(log, markets: list[str]) -> int:
-    last = krx_daily.saved_days("stk")
-    start = (last[-1] + pd.Timedelta(days=1)) if last else cli.parse_period("10y")
+    log.info("시세 확정 값 출처: %s", price_source.official())
+    rc = provisional_step(log, "refresh")
+    # 마지막 '확정' 날 기준으로 30일 앞부터 다시 본다: 임시로 채운 날의 ETF, 늦게 올라온 데이터셋을 받기 위해.
+    # 이미 있는 파일·휴장일은 호출하지 않는다.
+    last = last_official_day()
+    start = (last - pd.Timedelta(days=LOOKBACK_DAYS)) if last is not None else cli.parse_period("10y")
     end = pd.Timestamp.today().normalize()
-    rc = collect_snapshots(log, markets + ["idx_kospi", "idx_kosdaq", "etf"], start, end)
+    rc |= collect_snapshots(log, markets + ["idx_kospi", "idx_kosdaq", "etf"], start, end)
+    rc |= provisional_step(log, "fill") if not rc & 2 else 0
     rebuild(log, markets)
     do_membership(log, "2016-01-01", None)
     return rc
@@ -124,6 +171,9 @@ def do_etf_refresh(log, days: int) -> int:
         except krx_api.QuotaExceeded as e:
             log.warning("%s", e)
             return 2
+        except krx_api.KrxApiError as e:
+            log.error("%s", e)
+            return 1
         if i % 50 == 0 or i == len(cal):
             log.info("[etf 전 종목] %d/%d %s %s", i, len(cal), f"{d:%Y-%m-%d}", stats)
     return 0
@@ -139,6 +189,10 @@ def do_status(log) -> int:
         if days:
             print(f"KRX 스냅샷 {ds}: {len(days)}일 ({days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d})")
     print(f"확인된 휴장일: {len(krx_daily.load_holidays())}일, 오늘 API 사용 {krx_api.used_today()}건")
+    from src import data_go_kr
+    marks = krx_daily.provisional_days()
+    print(f"확정 값 출처: {price_source.official()} (공공데이터포털 오늘 {data_go_kr.used_today()}건), "
+          f"임시 값 날: {marks or '없음'}")
     if m:
         print(f"유니버스(시총 상위 200) 스냅샷: {len(m)}개 ({min(m):%Y-%m-%d} ~ {max(m):%Y-%m-%d}), 누적 종목 {len(members)}개")
     else:
@@ -179,6 +233,10 @@ def main(argv=None) -> int:
     ap.add_argument("--rebuild", action="store_true", help="API 호출 없이 스냅샷으로 재구성만")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--etf-refresh", type=int, default=0, metavar="N", help="최근 N 거래일 ETF 스냅샷을 전 종목으로 다시 받기")
+    ap.add_argument("--source-check", type=int, default=0, metavar="N",
+                    help="최근 N 거래일 저장 파일을 공공데이터포털과 대조 (파일은 바꾸지 않는다)")
+    ap.add_argument("--source-check-kis", action="store_true",
+                    help="--source-check 의 마지막 날을 한국투자증권 임시 값으로도 대조 (주식 약 2,770건 호출)")
     ap.add_argument("--start", default="2016-01-01")
     ap.add_argument("--end", default=None)
     ap.add_argument("--period", default="10y")
@@ -203,9 +261,16 @@ def main(argv=None) -> int:
         log.info("벤치마크: %s", krx_daily.build_bench())
     if a.etf_refresh:
         rc |= do_etf_refresh(log, a.etf_refresh)
+    if a.source_check:
+        try:
+            rc |= provisional.source_check(log, a.source_check, a.source_check_kis)
+        except (krx_api.KrxApiError, kis.KisError) as e:
+            log.error("출처 대조 실패: %s", e)
+            rc |= 1
     if a.status:
         rc |= do_status(log)
-    if not any([a.check, a.membership, a.backfill, a.update, a.bench, a.rebuild, a.status, a.etf_refresh]):
+    if not any([a.check, a.membership, a.backfill, a.update, a.bench, a.rebuild, a.status, a.etf_refresh,
+                a.source_check]):
         ap.print_help()
     return rc
 

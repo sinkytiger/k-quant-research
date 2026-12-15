@@ -3,8 +3,10 @@
 하루 1회 호출로 그날 시장 전 종목이 나온다. **그날 상장돼 있던 종목 전부**라서
 나중에 상폐·합병된 종목도 들어 있다(시세 쪽 생존편향이 원천적으로 없다).
 
-스냅샷: raw/krx/<dataset>/<YYYYMMDD>.csv  (원 응답 그대로, 문자열)
+스냅샷: raw/krx/<dataset>/<YYYYMMDD>.csv  (KRX 응답 열 이름 그대로, 문자열)
 휴장일: raw/krx/holidays.txt (빈 응답이었던 날, 다시 호출하지 않는다)
+출처: price_source.official() (KRX Open API 는 2027-01-29 종료 → 공공데이터포털). 공공데이터는 KRX 열 이름으로 바꿔 저장한다.
+임시 값: raw/krx/provisional.json 에 적힌 (데이터셋, 날짜)는 한국투자증권 값으로 채운 파일이다 (provisional.py).
 
 수정주가: KRX 가격은 수정 전 원시값이지만 CMPPREVDD_PRC(대비)는 수정 기준가 대비다.
   예) 삼성전자 2018-05-04 50:1 분할: 종가 51,900, 대비 −1,100 → 기준가 53,000 = 2,650,000/50
@@ -16,11 +18,17 @@
 """
 from __future__ import annotations
 
+import json
+import logging
 from pathlib import Path
 
 import pandas as pd
 
-from src import config, krx_api
+from src import config, data_go_kr, krx_api
+from src.universe import price_source
+
+_log = logging.getLogger(__name__)
+MIN_ROWS_RATIO = 0.9   # 공공데이터포털 하루치가 직전 거래일 줄 수의 90% 미만이면 덜 올라온 것으로 보고 저장하지 않는다
 
 DATASETS = {
     "stk": krx_api.STOCK_KOSPI,
@@ -89,28 +97,132 @@ def has_prices(ds: str, rows: list[dict]) -> bool:
     return any(str(r.get(f, "")).replace(",", "").strip() not in ("", "-", "0") for r in rows)
 
 
-def collect_day(ds: str, day, force: bool = False) -> str:
+def collect_day(ds: str, day, force: bool = False, source: str | None = None) -> str:
     """'saved' | 'holiday' | 'missing' | 'exists'. 한도 초과는 QuotaExceeded 로 올라간다.
 
     휴장일 기록은 CALENDAR_DS 가 비었을 때만 한다. 다른 데이터셋이 비면 'missing' 으로 두고
     다음 실행에서 다시 받는다(자정 무렵 일시적 빈 응답을 휴장으로 굳히지 않기 위해).
+    공공데이터포털은 다음 영업일 13시 이후에 올라오므로 HOLIDAY_AFTER 일이 지나고, 한국투자증권에
+    그날 봉이 없다고 확인될 때만 휴장으로 적는다 (포털이 늦어도 거래일을 휴장으로 굳히지 않는다).
     """
     day = pd.Timestamp(day)
     p = snap_path(ds, day)
     if p.exists() and not force:
         return "exists"
-    rows = krx_api.fetch(DATASETS[ds], f"{day:%Y%m%d}")
+    source = source or price_source.official()
+    rows = price_source.official_rows(ds, f"{day:%Y%m%d}", source)
     if not has_prices(ds, rows):
         if ds != CALENDAR_DS:
             return "missing"
-        # 오늘·어제는 아직 안 나온 것일 수 있으니 휴장으로 적지 않는다
-        if (pd.Timestamp.today().normalize() - day).days > 2 and day not in load_holidays():
-            add_holiday(day)
+        if day in load_holidays():
+            return "holiday"
+        # 아직 안 나온 것일 수 있으니 휴장으로 적지 않는다
+        if (pd.Timestamp.today().normalize() - day).days <= price_source.HOLIDAY_AFTER[source]:
+            return "holiday" if source == "krx" else "missing"
+        if source != "krx":
+            bas = f"{day:%Y%m%d}"
+            if price_source.portal_has_index(bas) or not price_source.confirm_holiday(bas):
+                return "missing"
+            _log.warning("%s 휴장으로 적음: 공공데이터포털 주식·지수 빈 응답 %d일째, 한국투자증권 삼성전자·코스피 봉 없음"
+                         " (앞 2주에는 있음)", bas, (pd.Timestamp.today().normalize() - day).days)
+        add_holiday(day)
         return "holiday"
-    df = pd.DataFrame(rows)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(p, index=False, encoding="utf-8-sig")
+    if source != "krx":
+        short = short_of_previous(ds, day, rows)
+        if short:
+            raise data_go_kr.DgkError(short)
+    write_rows(p, rows)
+    unmark_provisional(ds, day)
     return "saved"
+
+
+def short_of_previous(ds: str, day, rows: list[dict]) -> str | None:
+    """직전 거래일(10일 안) 파일보다 줄이 MIN_ROWS_RATIO 넘게 적으면 그 사유. 직전 파일이 없으면 None."""
+    day = pd.Timestamp(day)
+    prev = [d for d in saved_days(ds) if day - pd.Timedelta(days=10) <= d < day]
+    if not prev:
+        return None
+    n = len(read_rows(ds, prev[-1]))
+    if len(rows) < MIN_ROWS_RATIO * n:
+        return (f"[{ds}] {day:%Y%m%d} {len(rows)}줄: 직전 {prev[-1]:%Y%m%d} {n}줄의 {MIN_ROWS_RATIO:.0%} 미만"
+                f" (덜 올라온 자료일 수 있어 저장하지 않는다)")
+    return None
+
+
+def write_rows(p: Path, rows: list[dict]) -> None:
+    """임시 파일에 먼저 쓰고 바꿔 끼운다 (쓰다 멈춰도 반쯤 쓴 스냅샷이 남지 않게)."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    pd.DataFrame(rows).to_csv(tmp, index=False, encoding="utf-8-sig")
+    tmp.replace(p)
+
+
+def read_rows(ds: str, day) -> list[dict]:
+    return pd.read_csv(snap_path(ds, day), dtype=str, encoding="utf-8-sig",
+                       keep_default_na=False).to_dict("records")
+
+
+# ---------------- 임시 값 표시 ----------------
+def provisional_path() -> Path:
+    return root() / "provisional.json"
+
+
+def load_provisional() -> dict[str, list[str]]:
+    """{데이터셋: [YYYYMMDD, ...]}. 파일이 깨졌으면 멈춘다 (임시 값이 확정 값처럼 굳으면 안 된다)."""
+    p = provisional_path()
+    if not p.exists():
+        return {}
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise krx_api.KrxApiError(f"{p} 를 읽지 못했다: {e}") from e
+    if not isinstance(d, dict) or not all(isinstance(v, list) for v in d.values()):
+        raise krx_api.KrxApiError(f"{p} 모양이 다르다 ({{데이터셋: [날짜]}} 이어야 한다)")
+    return {str(k): sorted({str(x) for x in v}) for k, v in d.items() if v}
+
+
+def is_provisional_file(ds: str, day) -> bool:
+    """머리줄에 PROVISIONAL 열이 있으면 한국투자증권 임시 값 파일."""
+    p = snap_path(ds, day)
+    if not p.exists():
+        return False
+    with p.open(encoding="utf-8-sig") as f:
+        return price_source.PROV_COL in f.readline().strip().split(",")
+
+
+def provisional_days(lookback_days: int = 60) -> dict[str, list[str]]:
+    """임시 날 = 표시(provisional.json) ∪ 최근 파일 중 PROVISIONAL 열이 있는 날.
+    표시를 남기기 전에 멈췄거나 표시 파일을 잃어도 파일만 보고 다시 찾는다."""
+    d = {k: set(v) for k, v in load_provisional().items()}
+    cutoff = pd.Timestamp.today().normalize() - pd.Timedelta(days=lookback_days)
+    for ds in price_source.PROVISIONAL_DS:
+        for day in saved_days(ds):
+            if day >= cutoff and is_provisional_file(ds, day):
+                d.setdefault(ds, set()).add(f"{day:%Y%m%d}")
+    return {k: sorted(v) for k, v in d.items() if v}
+
+
+def _save_provisional(d: dict[str, list[str]]) -> None:
+    p = provisional_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: sorted(v) for k, v in d.items() if v}, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    tmp.replace(p)
+
+
+def mark_provisional(ds: str, day) -> None:
+    d = load_provisional()
+    d[ds] = sorted(set(d.get(ds, [])) | {f"{pd.Timestamp(day):%Y%m%d}"})
+    _save_provisional(d)
+
+
+def unmark_provisional(ds: str, day) -> None:
+    d = load_provisional()
+    k = f"{pd.Timestamp(day):%Y%m%d}"
+    if k in d.get(ds, []):
+        d[ds] = [x for x in d[ds] if x != k]
+        _save_provisional(d)
 
 
 def load_snapshots(ds: str, start=None, end=None) -> pd.DataFrame:
