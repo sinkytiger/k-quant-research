@@ -24,6 +24,10 @@ if /i not "%~1"=="force" (
 echo ==== %date% %time% daily start >> "%LOG%"
 "%PY%" scripts\collect_universe.py --update --markets stk ksq >> "%LOG%" 2>&1
 echo [universe] exit %errorlevel% >> "%LOG%"
+REM 시세 출처 병행 대조 (KRX Open API 2027-01-29 종료 대비): 최근 2거래일 저장 파일을 공공데이터포털과 비교만 한다 (파일은 안 바꿈).
+REM 어제 값은 오전에 포털에 아직 없어서 2일을 본다. 결과는 데이터 폴더 raw\krx\source_log.jsonl.
+"%PY%" scripts\collect_universe.py --source-check 2 >> "%LOG%" 2>&1
+echo [source_check] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\collect_flows.py --update >> "%LOG%" 2>&1
 echo [flows] exit %errorlevel% >> "%LOG%"
 "%PY%" scripts\collect_short_credit.py --update >> "%LOG%" 2>&1
