@@ -95,11 +95,28 @@ def sector_matched(score: pd.Series, ok: pd.Series, cap: pd.Series, sector: pd.S
     return pd.concat(out)
 
 
+def capped(w: pd.Series, w_max: float) -> pd.Series:
+    """비중 합 1, 한 종목 w_max 이하. 넘친 몫은 상한에 안 걸린 종목에 원래 비중 비례로 나눈다(안 걸릴 때까지 되풀이)
+    (docs/prereg/2026-12-21_paper_b_cap10.md). 종목 수가 1/w_max 보다 적어 지킬 수 없으면 동일가중."""
+    if w.empty:
+        return w
+    if len(w) * w_max < 1:
+        return pd.Series(1.0 / len(w), index=w.index)
+    hit = pd.Series(False, index=w.index)
+    while True:
+        free = w[~hit]
+        out = (free / free.sum() * (1 - w_max * hit.sum())).reindex(w.index).fillna(w_max)
+        over = out > w_max + 1e-12
+        if not over.any():
+            return out
+        hit |= over
+
+
 def signal_nav(spec: dict, data=None) -> tuple[pd.DataFrame, pd.Series]:
     """(일별 nav·ret·cost·n_hold — 첫 매수일부터, 마지막 신호일의 목표 비중). data 는 engine.load 결과(테스트용)."""
     from src.alpha import engine
 
-    if spec["weighting"] not in ("cap", "equal", "cap_sector"):
+    if spec["weighting"] not in ("cap", "equal", "cap_sector", "cap_max"):
         raise ValueError(f"모르는 weighting: {spec['weighting']}")
     data = data or engine.load("paper", end="2100-12-31")
     score = engine.combo_score(data, spec["alphas"])
@@ -108,6 +125,8 @@ def signal_nav(spec: dict, data=None) -> tuple[pd.DataFrame, pd.Series]:
     def weigh(t):
         if spec["weighting"] == "cap_sector":
             return sector_matched(score.loc[t], data.ok.loc[t], cap.loc[t], data.sector, f)
+        if spec["weighting"] == "cap_max":
+            return capped(bt.target_weights(score.loc[t], data.ok.loc[t], f, cap.loc[t]), spec["max_weight"])
         return bt.target_weights(score.loc[t], data.ok.loc[t], f, cap.loc[t] if spec["weighting"] == "cap" else None)
 
     idx = data.ok.index[data.ok.index >= pd.Timestamp(spec["start"])]
@@ -124,8 +143,8 @@ def signal_nav(spec: dict, data=None) -> tuple[pd.DataFrame, pd.Series]:
     return r.assign(nav=(1 + r["ret"]).cumprod())[["nav", "ret", "cost", "n_hold"]], target.rename(f"{last:%Y-%m-%d}")
 
 
-def gate(port: pd.DataFrame, bench_ret: pd.Series) -> dict:
-    """완료된 달만 센다(이번 달은 미완료)."""
+def gate(port: pd.DataFrame, bench_ret: pd.Series, t_min: float = GATE_T) -> dict:
+    """완료된 달만 센다(이번 달은 미완료). t_min: 후보별 사전 등록 기준(portfolios.json gate_t, 없으면 1.96)."""
     if port.empty:
         return {"months_complete": 0, "pass": False, "reason": "기록 없음"}
     r = port["ret"]
@@ -138,7 +157,7 @@ def gate(port: pd.DataFrame, bench_ret: pd.Series) -> dict:
     cum, bcum = float((1 + r).prod() - 1), float((1 + b).prod() - 1)
     t = nw_tstat(ex, lags=2) if len(ex) >= 3 else float("nan")
     checks = {"months>=6": len(months) >= GATE_MONTHS, "cum>bench": cum > bcum,
-              "excess_t>=1.96": bool(t >= GATE_T) if t == t else False}
+              f"excess_t>={t_min:g}": bool(t >= t_min) if t == t else False}
     return {"months_complete": int(len(months)), "cum_return": cum, "bench_cum_return": bcum,
             "monthly_excess_t": t, "checks": checks, "pass": all(checks.values()),
             "note": "통과해도 모의계좌까지만. 실주문 금지."}

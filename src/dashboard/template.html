@@ -717,7 +717,7 @@ input.search { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 
 
   <section id="s-paper" role="tabpanel" data-tab="paper">
     <h2>페이퍼 트래킹</h2>
-    <div class="sub">게이트 = 완료 6개월 이상 · 누적 > 벤치 · 월 초과수익 t ≥ 1.96. 통과해도 모의계좌까지만.</div>
+    <div class="sub">게이트 = 완료 6개월 이상 · 누적 > 벤치 · 월 초과수익 t ≥ 1.96 (종목당 상한 후보는 2.24). 통과해도 모의계좌까지만.</div>
     <div class="card scroll"><table id="paper-table"></table></div>
     <div class="card" id="paper-chart-card">
       <div class="legend" id="lg-paper"></div>
@@ -729,7 +729,7 @@ input.search { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 
       <div class="sub">셋 다 같은 날 시작(2026-12-03 신호 → 12-04 종가 매수), 20거래일마다. 비교용 2개는 진단용이고 투자 후보가 아니다 (사전 등록 docs/prereg/2026-12-05_paper_b_controls.md).</div>
       <div class="card"><div class="legend" id="lg-paper-b"></div><div class="chart" id="ch-paper-b"></div><div class="note" id="paper-b-note"></div></div>
       <div class="card scroll"><table id="paper-diff-table"></table>
-        <div class="note">사전 등록한 차이 4개. 6개월 시점에 B 판정과 함께 보고만 한다. t 가 1.96 을 넘지 못하면 "구분 안 됨".</div></div>
+        <div class="note">사전 등록한 차이: B 비교 4개, 종목당 상한 후보 3개. 6개월 시점에 각 판정과 함께 보고만 한다. t 가 1.96 을 넘지 못하면 "구분 안 됨". 차트는 B 와 같은 날(12-03 신호) 시작한 것만 그린다.</div></div>
       <div class="card scroll"><table id="paper-target-table"></table>
         <div class="note">마지막 신호일 목표 비중. 실주문 없음.</div></div>
     </div>
@@ -2336,19 +2336,21 @@ function renderRegime() {
   lineChart($("#ch-flows"), FS, { height: 220, yfmt: (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1) + "조", endLabels: true,
     refs: [{ y: 0, label: "0" }], aria: "투자자별 20일 누적 순매수" });
 }
-const PNAME = { alpha_factory_v3_B: "B", alpha_factory_v3_B_ctrl_cap: "대조군 (신호 없음)", alpha_factory_v3_B_sector: "업종 맞춘 B" };
+const PNAME = { alpha_factory_v3_B: "B", alpha_factory_v3_B_ctrl_cap: "대조군 (신호 없음)", alpha_factory_v3_B_sector: "업종 맞춘 B",
+                alpha_factory_v3_B_cap10: "B 종목당 10% 상한", alpha_factory_v3_B_cap10_ctrl: "상한 대조군 (신호 없음)" };
 const pname = (n) => PNAME[n] || n;
-const WNAME = { cap: "시총가중", equal: "동일가중", cap_sector: "업종 비중 맞춤" };
+const WNAME = { cap: "시총가중", equal: "동일가중", cap_sector: "업종 비중 맞춤", cap_max: "시총가중 · 종목당 상한" };
 const fmtPp = (v) => v == null ? "–" : fmtPct(v, 2).replace("%", "%p");
 function renderPaperB(P) {
   const B = P.filter((x) => x.type === "signal");
   $("#paper-b-wrap").style.display = B.length ? "block" : "none";
   if (!B.length) return;
-  const S = B.map((p, i) => ({ name: pname(p.name), color: css(`--series-${(i % 3) + 1}`), dash: i ? "6 4" : undefined,
+  const C = B.filter((p) => p.start === B[0].start);  // 차트는 B 와 같은 날 시작한 것만, 다른 날 시작한 후보는 표에만
+  const S = C.map((p, i) => ({ name: pname(p.name), color: css(`--series-${(i % 3) + 1}`), dash: i ? "6 4" : undefined,
                                points: p.nav.map((q) => [q[0], (q[1] - 1) * 100]) }));
   S.push({ name: "KODEX200", color: css("--series-4"), points: B[0].bench.map((q) => [q[0], (q[1] - 1) * 100]) });
   legend($("#lg-paper-b"), S);
-  if (Math.max(...B.map((p) => p.nav.length)) < 2) {
+  if (Math.max(...C.map((p) => p.nav.length)) < 2) {
     $("#ch-paper-b").innerHTML = "";
     $("#paper-b-note").textContent = `기록 ${B[0].nav.length}일. 차트는 둘째 거래일부터 그린다 (첫날은 종가 매수라 비용만 있다).`;
   } else {
@@ -2368,7 +2370,7 @@ function renderPaperB(P) {
     { key: "name", label: "포트폴리오", fmt: (v) => pname(v) },
     { key: "sd", label: "신호일", fmt: (_, r) => r.target?.signal_date ?? "–" },
     { key: "n", label: "종목 수", num: true, fmt: (_, r) => r.target?.n ?? "–" },
-    { key: "s", label: "삼성전자+SK하이닉스", num: true, fmt: (_, r) => r.target ? (r.target.semis * 100).toFixed(1) + "%" : "–" },
+    { key: "s", label: "삼성전자+SK하이닉스", num: true, fmt: (_, r) => r.target?.n ? (r.target.semis * 100).toFixed(1) + "%" : "–" },
     { key: "top", label: "상위 5종목", fmt: (_, r) => (r.target?.top || []).map(([, n, w]) => `${n} ${(w * 100).toFixed(1)}%`).join(", ") },
   ], B);
 }
@@ -2412,7 +2414,7 @@ function renderPaper() {
   table($("#paper-table"), [
     { key: "name", label: "포트폴리오", fmt: (v) => PNAME[v] ? `${PNAME[v]} (${v})` : v },
     { key: "status", label: "구분", fmt: (v) => v === "control" ? "비교용" : "페이퍼" },
-    { key: "weights", label: "구성", fmt: (v, r) => r.type === "signal" ? `신호 상위 ${Math.round((r.top_frac ?? 0) * 100)}% · ${WNAME[r.weighting] || r.weighting}`
+    { key: "weights", label: "구성", fmt: (v, r) => r.type === "signal" ? `신호 상위 ${Math.round((r.top_frac ?? 0) * 100)}% · ${WNAME[r.weighting] || r.weighting}${r.max_weight ? ` ${Math.round(r.max_weight * 100)}%` : ""}`
       : Object.entries(v || {}).map(([c, w]) => `${c} ${(w * 100).toFixed(0)}%`).join(", ") },
     { key: "start", label: "시작" },
     { key: "days", label: "거래일", num: true },

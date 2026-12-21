@@ -149,7 +149,8 @@ def data_status() -> dict:
     add("기타", "배당 일정 (월 1회)", last_div, len(mt), days=(today - last_div).days if last_div is not None else None,
         ok=35, warn=45, unit="일")
     nav = sorted((config.OUTPUTS / "paper").glob("nav_*.csv"))
-    nav_last = max((pd.read_csv(f, index_col=0, parse_dates=True).index.max() for f in nav), default=None) if nav else None
+    ends = [pd.read_csv(f, index_col=0, parse_dates=True).index.max() for f in nav]
+    nav_last = max((e for e in ends if pd.notna(e)), default=None)  # 첫 매수 전 포트폴리오는 빈 파일(끝 날짜 없음)
     add("기타", "페이퍼 NAV", nav_last, len(nav))
     notes = sorted((config.ROOT / "notes").rglob("*.pdf")) if (config.ROOT / "notes").exists() else []
     rows.append({"group": "기타", "name": "분석 노트", "last": max((f"{pd.Timestamp.fromtimestamp(f.stat().st_mtime):%Y-%m-%d}" for f in notes), default=None),
@@ -205,7 +206,11 @@ def market() -> dict:
 CONTROL_DIFFS = [("alpha_factory_v3_B_ctrl_cap", None, "대형주 집중 구조 몫"),
                  ("alpha_factory_v3_B", "alpha_factory_v3_B_ctrl_cap", "신호의 종목 선택 몫 (업종 쏠림 포함)"),
                  ("alpha_factory_v3_B_sector", None, "업종 쏠림을 뺀 종목 선택 몫"),
-                 ("alpha_factory_v3_B", "alpha_factory_v3_B_sector", "업종 쏠림 몫")]
+                 ("alpha_factory_v3_B", "alpha_factory_v3_B_sector", "업종 쏠림 몫"),
+                 # docs/prereg/2026-12-21_paper_b_cap10.md "보는 것"
+                 ("alpha_factory_v3_B_cap10_ctrl", None, "종목당 10% 상한 구조 몫"),
+                 ("alpha_factory_v3_B_cap10", "alpha_factory_v3_B_cap10_ctrl", "상한 아래 신호의 종목 선택 몫"),
+                 ("alpha_factory_v3_B_cap10", None, "상한 후보의 KODEX200 대비 (게이트와 같은 차이)")]
 SEMIS = ("005930", "000660")  # 삼성전자·SK하이닉스: B 쏠림을 보는 두 종목
 
 
@@ -243,6 +248,7 @@ def paper_section() -> dict:
                       "weights": spec.get("weights"), "benchmark": spec.get("benchmark"),
                       "type": spec.get("type", "weights"), "status": spec.get("status"),
                       "weighting": spec.get("weighting"), "top_frac": spec.get("top_frac"), "days": int(len(nav)),
+                      "max_weight": spec.get("max_weight"), "gate_t": spec.get("gate_t", paper.GATE_T),
                       "target": paper_target(d / f"target_{name}.csv", names) if spec.get("type") == "signal" else None,
                       "gate": gates.get(name, {}),
                       "nav": series_points(nav["nav"]) if len(nav) else [],

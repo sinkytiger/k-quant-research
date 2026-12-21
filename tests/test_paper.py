@@ -95,3 +95,29 @@ def test_signal_nav_cap_sector_and_bad_weighting():
     assert by.to_dict() == pytest.approx((u.groupby(sector).sum() / u.sum()).to_dict())
     with pytest.raises(ValueError):
         paper.signal_nav({**spec, "weighting": "cpa"}, data)
+
+
+def test_capped_redistributes_until_no_name_over_cap():
+    w = paper.capped(pd.Series({"A": 0.5, "B": 0.3, "C": 0.1, "D": 0.1}), 0.3)
+    assert w.to_dict() == pytest.approx({"A": 0.3, "B": 0.3, "C": 0.2, "D": 0.2})  # B 는 첫 재분배 뒤 0.42 → 다시 상한
+    assert paper.capped(pd.Series({"A": 3.0, "B": 1.0, "C": 1.0}), 0.3).to_dict() == pytest.approx({"A": 1 / 3, "B": 1 / 3, "C": 1 / 3})
+    assert paper.capped(pd.Series(dtype=float), 0.1).empty
+
+
+def test_signal_nav_cap_max_and_gate_threshold():
+    import numpy as np
+
+    from src.alpha import engine
+
+    rng = np.random.default_rng(7)
+    idx = pd.bdate_range("2026-01-01", periods=40)
+    cols = [f"S{i}" for i in range(50)]
+    close = pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(0, 0.01, (40, 50)), axis=0)), idx, cols)
+    cap = close * np.r_[[50.0, 30.0], np.ones(48)] * 1e9  # 두 종목이 시총 대부분
+    data = engine.Data("paper", {"close": close, "cap": cap}, close, pd.DataFrame(True, idx, cols), pd.Series("G", index=cols), {})
+    spec = {"alphas": ["cap"], "top_frac": 0.2, "weighting": "cap_max", "max_weight": 0.1, "rebalance_every": 20, "start": "2026-01-05"}
+    port, target = paper.signal_nav(spec, data)
+    assert len(port) and len(target) == 10 and target.sum() == pytest.approx(1.0)
+    assert target.max() == pytest.approx(0.1)
+    g = paper.gate(port, port["ret"] * 0, 2.24)
+    assert "excess_t>=2.24" in g["checks"]

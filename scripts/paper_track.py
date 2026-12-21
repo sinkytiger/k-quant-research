@@ -42,7 +42,7 @@ def do_update(log) -> dict:
         if len(port):
             bret.iloc[0] = 0.0  # 첫날은 종가 매수라 벤치도 그날 수익 없음
         port.assign(bench_ret=bret).to_csv(out_dir() / f"nav_{name}.csv", encoding="utf-8-sig")
-        g = paper.gate(port, bret)
+        g = paper.gate(port, bret, d.get("gate_t", paper.GATE_T))
         g["status"] = d.get("status")
         g["last_date"] = f"{port.index.max():%Y-%m-%d}" if len(port) else None
         gates[name] = g
@@ -61,7 +61,7 @@ def do_report(gates: dict) -> None:
                      "벤치 누적": g.get("bench_cum_return"), "월초과 t": g.get("monthly_excess_t"),
                      "게이트": "통과" if g.get("pass") else "닫힘"})
     print(pd.DataFrame(rows).to_string(index=False, float_format=lambda x: f"{x:+.4f}"))
-    print("게이트 = 완료 6개월 이상 AND 누적 > 벤치 AND 월 초과수익 t ≥ 1.96. 통과해도 모의계좌까지만.")
+    print("게이트 = 완료 6개월 이상 AND 누적 > 벤치 AND 월 초과수익 t ≥ 1.96 (gate_t 를 등록한 후보는 그 값). 통과해도 모의계좌까지만.")
 
 
 def main(argv=None) -> int:
